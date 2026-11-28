@@ -72,20 +72,20 @@ The extension sends your prompts and any context or tool results needed for a re
 
 All settings live under **Settings → Extensions → Nemotron Agent**.
 
-| Setting                          | Default                                  | Purpose                                                                                         |
-| -------------------------------- | ---------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `nemotronAgent.model`            | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Model ID sent to the configured API.                                                            |
-| `nemotronAgent.baseUrl`          | `https://integrate.api.nvidia.com/v1`    | OpenAI-compatible API base URL.                                                                 |
-| `nemotronAgent.maxTokens`        | `16384`                                  | Maximum output tokens per model turn, including reasoning tokens.                               |
-| `nemotronAgent.reasoning`        | `true`                                   | Enable model reasoning when supported by the selected endpoint.                                 |
-| `nemotronAgent.maxToolRounds`    | `100`                                    | Maximum consecutive tool-calling rounds per request.                                            |
-| `nemotronAgent.persona`          | `helpful coding assistant`               | Persona that guides the assistant.                                                              |
-| `nemotronAgent.tone`             | `""`                                     | Preferred response tone, such as `concise` or `detailed`.                                       |
-| `nemotronAgent.expertise`        | `[]`                                     | Areas of expertise used for personalization.                                                    |
-| `nemotronAgent.responseLanguage` | `auto`                                   | Response language: `auto`, `English`, `Malayalam`, or `Hindi`.                                  |
-| `nemotronAgent.codeStyle`        | `follow project conventions`             | Coding preference: project conventions, focused changes, TypeScript-first, or JavaScript-first. |
-| `nemotronAgent.memoryEnabled`    | `true`                                   | Include memory guidance in the prompt; it does not inject a separate cross-chat fact store.     |
-| `nemotronAgent.autoSaveChats`    | `true`                                   | Save conversation history in VS Code workspace state.                                           |
+| Setting                          | Default                                  | Purpose                                                                                            |
+| -------------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `nemotronAgent.model`            | `nvidia/nemotron-3.5-super-vl-120b-a12b` | Model ID sent to the configured API.                                                               |
+| `nemotronAgent.baseUrl`          | `https://integrate.api.nvidia.com/v1`    | OpenAI-compatible API base URL.                                                                    |
+| `nemotronAgent.maxTokens`        | `16384`                                  | Maximum output tokens per model turn, including reasoning tokens.                                  |
+| `nemotronAgent.reasoning`        | `true`                                   | Enable model reasoning when supported by the selected endpoint.                                    |
+| `nemotronAgent.maxToolRounds`    | `100`                                    | Maximum consecutive tool-calling rounds per request.                                               |
+| `nemotronAgent.persona`          | `helpful coding assistant`               | Persona that guides the assistant.                                                                 |
+| `nemotronAgent.tone`             | `""`                                     | Preferred response tone, such as `concise` or `detailed`.                                          |
+| `nemotronAgent.expertise`        | `[]`                                     | Areas of expertise used for personalization.                                                       |
+| `nemotronAgent.responseLanguage` | `auto`                                   | Response language: `auto`, `English`, `Malayalam`, or `Hindi`.                                     |
+| `nemotronAgent.codeStyle`        | `follow project conventions`             | Coding preference: project conventions, focused changes, TypeScript-first, or JavaScript-first.    |
+| `nemotronAgent.memoryEnabled`    | `true`                                   | Include memory guidance in the prompt; it does not inject a separate cross-chat fact store.        |
+| `nemotronAgent.autoSaveChats`    | `true`                                   | Save conversation history in VS Code workspace state.                                              |
 | `nemotronAgent.autoMode`         | `false`                                  | Skip per-operation approval prompts for supported tools after an explicit in-product confirmation. |
 
 ### Safety and permissions

@@ -2,7 +2,7 @@
   "name": "nemotron-coding-agent",
   "displayName": "Nemotron Coding Agent",
   "description": "A workspace-aware coding agent powered by NVIDIA Nemotron, with optional Auto mode and granular command permissions.",
-  "version": "0.2.31",
+  "version": "0.3.0",
   "icon": "media/extension-icon.png",
   "publisher": "rjryt",
   "license": "SEE LICENSE IN LICENSE",
@@ -168,26 +168,40 @@
     }
   },
   "scripts": {
-    "compile": "node scripts/clean-dist.cjs && tsc -p ./ && node scripts/copy-resources.cjs",
+    "compile": "node scripts/clean-dist.cjs && npm run typecheck:webview && npm run build:webview && tsc -p ./ && node scripts/copy-resources.cjs",
     "watch": "tsc -watch -p ./",
     "lint": "eslint src --ext .ts",
-    "format": "prettier --write \"src/**/*.{ts,js,json}\" \"tests/**/*.{ts,js,json}\" \"*.{json,md,ts}\"",
-    "format:check": "prettier --check \"src/**/*.{ts,js,json}\" \"tests/**/*.{ts,js,json}\" \"*.{json,md,ts}\"",
+    "format": "prettier --write \"src/**/*.{ts,js,json}\" \"webview/src/**/*.{ts,tsx,js,jsx,css}\" \"tests/**/*.{ts,js,json}\" \"*.{json,md,ts}\"",
+    "format:check": "prettier --check \"src/**/*.{ts,js,json}\" \"webview/src/**/*.{ts,tsx,js,jsx,css}\" \"tests/**/*.{ts,js,json}\" \"*.{json,md,ts}\"",
     "test": "vitest run",
     "vscode:prepublish": "npm run compile",
-    "package": "vsce package"
+    "package": "vsce package",
+    "build:webview": "vite build --config webview/vite.config.ts",
+    "watch:webview": "vite build --watch --config webview/vite.config.ts",
+    "typecheck:webview": "tsc -p webview/tsconfig.json"
   },
   "devDependencies": {
     "@types/node": "^22.13.10",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
     "@types/vscode": "^1.95.0",
     "@typescript-eslint/eslint-plugin": "^7.18.0",
     "@typescript-eslint/parser": "^7.18.0",
+    "@vitejs/plugin-react": "^4.3.4",
     "@vscode/vsce": "^4.1.1",
+    "autoprefixer": "^10.4.20",
     "eslint": "^8.57.0",
     "jsdom": "^24.1.0",
+    "postcss": "^8.5.1",
     "prettier": "^3.3.3",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "tailwindcss": "^3.4.17",
     "typescript": "^5.7.3",
-    "vitest": "^2.0.5"
+    "vite": "^6.0.7",
+    "vitest": "^2.0.5",
+    "react-markdown": "^9.0.3",
+    "remark-gfm": "^4.0.0"
   },
   "extensionKind": [
     "workspace"

@@ -30,7 +30,12 @@ export class NemotronAgentView implements vscode.WebviewViewProvider {
 
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
-    view.webview.options = { enableScripts: true };
+    view.webview.options = {
+      enableScripts: true,
+      localResourceRoots: [
+        vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'src', 'webview'),
+      ],
+    };
 
     const askApproval: AskApproval = (payload, signal) => this.askApproval(payload, signal);
 
@@ -440,11 +445,28 @@ export class NemotronAgentView implements vscode.WebviewViewProvider {
 
   private getHtml(): string {
     const nonce = randomBytes(18).toString('base64');
-    const csp = `default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}';`;
-    // String.raw is required: this HTML contains an embedded JavaScript program with regex
-    // escapes; a normal template literal would consume backslashes and break the webview.
-    return readFileSync(path.join(__dirname, 'resources', 'webview.html'), 'utf8')
-      .replace('{{CSP}}', csp)
-      .replaceAll('{{NONCE}}', nonce);
+    const webview = this.view?.webview;
+    if (!webview) throw new Error('Nemotron webview is not available.');
+    const csp = [
+      "default-src 'none'",
+      `img-src ${webview.cspSource} https: data:`,
+      `font-src ${webview.cspSource}`,
+      `style-src ${webview.cspSource} 'unsafe-inline'`,
+      `script-src 'nonce-${nonce}' ${webview.cspSource}`,
+    ].join('; ');
+    const htmlPath = path.join(__dirname, 'webview', 'index.html');
+    let html = readFileSync(htmlPath, 'utf8');
+    html = html.replaceAll('{{NONCE}}', nonce);
+    html = html.replace(/(src|href)="\.\/([^"]+)"/g, (_match, attribute: string, asset: string) => {
+      const assetUri = webview.asWebviewUri(
+        vscode.Uri.joinPath(this.context.extensionUri, 'dist', 'src', 'webview', asset)
+      );
+      return `${attribute}="${assetUri.toString()}"`;
+    });
+    html = html.replace(
+      '<head>',
+      `<head>\n    <meta http-equiv="Content-Security-Policy" content="${csp}">`
+    );
+    return html;
   }
 }

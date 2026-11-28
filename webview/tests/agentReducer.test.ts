@@ -1,0 +1,48 @@
+import { describe, expect, it } from 'vitest';
+import { agentReducer, initialAgentState } from '../src/types/agent';
+
+describe('React webview agent reducer', () => {
+  it('preserves the optimistic user message when the host creates a new chat', () => {
+    let state = agentReducer(initialAgentState, { type: 'ready', hasKey: true, chats: [] });
+    state = agentReducer(state, { type: '__appendUser', text: 'Implement a feature' });
+    state = agentReducer(state, { type: 'chatCreated', id: 'chat-1', title: 'Implement a feature' });
+
+    expect(state.currentChatId).toBe('chat-1');
+    expect(state.timeline).toHaveLength(1);
+    expect(state.timeline[0]).toMatchObject({ kind: 'user', content: 'Implement a feature' });
+    expect(state.restored).toBe(true);
+  });
+
+  it('handles streamed assistant text and tool lifecycle events', () => {
+    let state = agentReducer(initialAgentState, { type: 'assistantStart' });
+    state = agentReducer(state, { type: 'delta', text: 'Inspecting ' });
+    state = agentReducer(state, { type: 'delta', text: 'the workspace.' });
+    state = agentReducer(state, { type: 'toolStart', id: 'tool-1', name: 'search_workspace', args: { query: 'components' } });
+    state = agentReducer(state, { type: 'toolDone', id: 'tool-1', name: 'search_workspace', status: 'success', result: 'Found 3 files' });
+
+    expect(state.timeline.find((item) => item.kind === 'assistant')).toMatchObject({ content: 'Inspecting the workspace.' });
+    expect(state.timeline.find((item) => item.kind === 'tool')).toMatchObject({ status: 'success', result: 'Found 3 files' });
+  });
+
+  it('tracks approval decisions and edit progress', () => {
+    let state = agentReducer(initialAgentState, { type: 'approval', id: 'approval-1', kind: 'command', title: 'Run tests', command: 'npm test' });
+    state = agentReducer(state, { type: 'approvalResolved', id: 'approval-1', approved: true, decision: 'allowOnce' });
+    state = agentReducer(state, { type: 'editProgress', id: 'edit-1', stage: 'applying', message: 'Applying patch', current: 1, total: 2 });
+
+    expect(state.timeline.find((item) => item.kind === 'approval')).toMatchObject({ state: 'allowedOnce' });
+    expect(state.timeline.find((item) => item.kind === 'editProgress')).toMatchObject({ message: 'Applying patch', current: 1, total: 2 });
+  });
+
+  it('restores persisted chat messages and exposes recoverable errors', () => {
+    let state = agentReducer(initialAgentState, { type: 'chatLoaded', id: 'chat-2', busy: false, messages: [
+      { role: 'user', content: 'Fix the bug' },
+      { role: 'assistant', content: 'I found the issue.' },
+    ] });
+    state = agentReducer(state, { type: 'error', text: 'The request failed.' });
+
+    expect(state.currentChatId).toBe('chat-2');
+    expect(state.timeline[0]).toMatchObject({ kind: 'user', content: 'Fix the bug' });
+    expect(state.timeline[1]).toMatchObject({ kind: 'assistant', error: 'The request failed.' });
+    expect(state.busy).toBe(false);
+  });
+});
