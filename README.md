@@ -86,7 +86,7 @@ All settings live under **Settings → Extensions → Nemotron Agent**.
 | `nemotronAgent.codeStyle`        | `follow project conventions`             | Coding preference: project conventions, focused changes, TypeScript-first, or JavaScript-first. |
 | `nemotronAgent.memoryEnabled`    | `true`                                   | Include memory guidance in the prompt; it does not inject a separate cross-chat fact store.     |
 | `nemotronAgent.autoSaveChats`    | `true`                                   | Save conversation history in VS Code workspace state.                                           |
-| `nemotronAgent.autoMode`         | `false`                                  | Skip per-operation approval prompts for supported tools.                                        |
+| `nemotronAgent.autoMode`         | `false`                                  | Skip per-operation approval prompts for supported tools after an explicit in-product confirmation. |
 
 ### Safety and permissions
 
@@ -95,8 +95,10 @@ All settings live under **Settings → Extensions → Nemotron Agent**.
 - **Sensitive paths:** Workspace file/context tools exclude detected secret files. This is not a sandbox for shell commands: a command can access anything available to your operating-system account.
 - **Terminal commands:** The exact command is shown for approval by default. Normal shell syntax, including pipes, chaining, redirection, subshells, and multiline commands, is supported. Commands run in the workspace using your current OS user permissions; review them before allowing execution.
 - **Git operations:** Mutating actions require approval by default. Destructive operations such as hard reset and clean require explicit force flags.
-- **Auto mode:** When enabled, supported file, terminal, and Git operations skip per-operation approval prompts. It does not bypass workspace trust or path validation. Enable it only if you are comfortable granting the assistant this level of access.
-- **Remembered command approval:** **Allow** remembers the exact command for the current workspace, **Allow once** authorizes only the current operation, and **Cancel** stops it.
+- **Auto mode:** Enabling Auto mode requires an additional confirmation because supported file, terminal, and Git operations skip per-operation approval prompts. It does not bypass workspace trust or path validation. Enable it only if you are comfortable granting the assistant this level of access.
+- **Remembered command approval:** **Always allow** remembers the exact command for the current workspace, **Allow once** authorizes only the current operation, and **Cancel** stops it.
+- **Request recovery:** If a request fails, use **Retry request** to resubmit it or **Edit prompt** to restore and revise the original prompt.
+- **Keyboard control:** Press `Enter` to send, `Shift+Enter` for a newline, and `Escape` to stop an active request.
 
 ---
 
@@ -133,6 +135,11 @@ Release highlights are listed below, with the newest changes first. For the comp
 
 - Increased `list_workspace_files` limit from 150 to 200 entries per page across the tool schema, argument validation, and implementation.
 - Hardened agent UX reliability.
+- Applied usability improvements informed by Nielsen's 10 usability heuristics.
+- Added accessible live status announcements and clearer descriptions of tool activity.
+- Added failed-request retry and prompt restoration actions.
+- Added Escape-to-stop and improved keyboard focus handling in confirmation dialogs.
+- Added explicit confirmation before enabling Auto mode and clarified remembered-command permissions.
 
 ### 0.2.30
 
