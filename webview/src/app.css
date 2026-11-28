@@ -1929,3 +1929,398 @@ body {
   outline-offset: 2px;
   border-radius: 5px;
 }
+
+/* Motion system: subtle, fast, and respectful of reduced-motion preferences. */
+:root {
+  --motion-fast: 140ms;
+  --motion-normal: 220ms;
+  --motion-slow: 320ms;
+}
+.appHeader,
+.chatItem,
+.section,
+.message,
+.approval,
+.tool,
+.composer,
+.settings {
+  animation: uiFadeUp var(--motion-normal) ease both;
+}
+.message {
+  animation-duration: 180ms;
+}
+.chatItem,
+.uiButton,
+.uiIconButton,
+.modeButton,
+.sendControl,
+.contextPill {
+  transition:
+    background var(--motion-fast) ease,
+    border-color var(--motion-fast) ease,
+    color var(--motion-fast) ease,
+    transform var(--motion-fast) ease,
+    opacity var(--motion-fast) ease;
+}
+.chatItem:hover {
+  transform: translateY(-1px);
+}
+.uiIconButton {
+  display: inline-grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--muted);
+  background: transparent;
+  cursor: pointer;
+}
+.uiIconButton:hover:not(:disabled) {
+  color: var(--fg);
+  background: var(--hover);
+  border-color: var(--border);
+}
+.uiIconButton:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.uiButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  cursor: pointer;
+  font: inherit;
+}
+.uiButton-md {
+  padding: 7px 11px;
+}
+.uiButton-sm {
+  padding: 4px 8px;
+  font-size: 11px;
+}
+.uiButton-primary {
+  background: var(--accent);
+  color: var(--vscode-button-foreground, white);
+  border-color: transparent;
+}
+.uiButton-danger {
+  color: var(--error);
+}
+.uiButton-ghost {
+  background: transparent;
+  border-color: transparent;
+}
+.uiTextInput,
+.uiSelect {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--vscode-input-background, var(--card));
+  color: var(--fg);
+  outline: none;
+}
+.uiTextInput:focus,
+.uiSelect:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.uiSelectWrap {
+  position: relative;
+  display: block;
+}
+.uiSelect {
+  appearance: none;
+  padding-right: 30px;
+}
+.uiSelectWrap:after {
+  content: '⌄';
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-55%);
+  color: var(--muted);
+  pointer-events: none;
+}
+.headerLeading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.chatSkeletonList {
+  display: grid;
+  gap: 8px;
+  padding: 8px 0;
+}
+.chatSkeleton {
+  height: 58px;
+  display: grid;
+  grid-template-columns: 1fr 80px;
+  grid-template-rows: 14px 12px;
+  gap: 8px 12px;
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--card);
+}
+.chatSkeleton span,
+.chatSkeleton i,
+.chatSkeleton b {
+  display: block;
+  border-radius: 5px;
+  background: linear-gradient(
+    90deg,
+    var(--vscode-editorWidget-border, var(--border)) 25%,
+    var(--hover) 45%,
+    var(--vscode-editorWidget-border, var(--border)) 65%
+  );
+  background-size: 240% 100%;
+  animation: skeletonShimmer 1.35s ease-in-out infinite;
+}
+.chatSkeleton span {
+  grid-column: 1;
+  width: 54%;
+}
+.chatSkeleton i {
+  grid-column: 1;
+  width: 82%;
+  height: 9px;
+}
+.chatSkeleton b {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  width: 70px;
+  height: 10px;
+  align-self: center;
+}
+.activeTaskBanner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  margin: 0 0 12px;
+  padding: 11px 12px;
+  text-align: left;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--card));
+  color: var(--fg);
+  cursor: pointer;
+}
+.activeTaskPulse,
+.chatStatusLive i {
+  width: 8px;
+  height: 8px;
+  flex: 0 0 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 50%, transparent);
+  animation: statusPulse 1.7s infinite;
+}
+.activeTaskCopy {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.activeTaskCopy small {
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chatStatusLive {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent);
+}
+.chatStatusLive i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  flex-basis: 6px;
+}
+.richInputShell {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--vscode-input-background, var(--card));
+  overflow: hidden;
+  transition:
+    border-color var(--motion-fast),
+    box-shadow var(--motion-fast);
+}
+.richInputShell:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+.formatToolbar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 5px 7px 0;
+}
+.formatToolbar .uiIconButton {
+  width: 27px;
+  height: 26px;
+}
+.formatHint {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 10px;
+  padding-right: 4px;
+}
+.richInputShell .textareaWrap {
+  border: 0;
+  background: transparent;
+}
+.richInputShell textarea {
+  min-height: 64px;
+  max-height: 220px;
+  border: 0;
+  outline: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.composerInputFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px 7px 10px;
+}
+.composerInputFoot .status {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.inputActions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 0 auto;
+}
+.modeButton,
+.sendControl {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 29px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--muted);
+  background: var(--card);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+}
+.modeButton svg,
+.sendControl svg {
+  width: 14px;
+  height: 14px;
+}
+.modeButton.active {
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
+  background: color-mix(in srgb, var(--accent) 9%, var(--card));
+}
+.sendControl {
+  color: var(--vscode-button-foreground, white);
+  background: var(--accent);
+  border-color: transparent;
+  font-weight: 600;
+}
+.sendControl:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.sendControl.cancelControl {
+  color: var(--error);
+  border-color: var(--error);
+  background: transparent;
+}
+.assistantActions .copyBtn {
+  opacity: 0.65;
+}
+.assistantActions .copyBtn:hover {
+  opacity: 1;
+}
+@keyframes uiFadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes skeletonShimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+@keyframes statusPulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 45%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 7px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+@media (max-width: 420px) {
+  .modeButton span {
+    display: none;
+  }
+  .composerInputFoot .status {
+    max-width: 44%;
+  }
+  .formatHint {
+    display: none;
+  }
+}
+
+.settings .row > .uiSelectWrap {
+  flex: 1;
+  min-width: 140px;
+}
+.settings .row > .uiTextInput {
+  flex: 1;
+}
+.activeTaskBanner:focus-visible,
+.uiButton:focus-visible,
+.uiIconButton:focus-visible,
+.modeButton:focus-visible,
+.sendControl:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.chatListView,
+.chatAppView,
+.onboarding {
+  animation: uiFadeUp var(--motion-normal) ease both;
+}

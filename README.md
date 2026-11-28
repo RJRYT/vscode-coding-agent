@@ -1,8 +1,10 @@
 # Nemotron Coding Agent for VS Code
 
+> **v0.3.0 UI update:** React-based navigation history, non-destructive chat refresh, background execution status, Lucide icons, reusable UI primitives, motion/skeleton states, and a Markdown formatting composer.
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![VS Code](https://img.shields.io/badge/VS%20Code-1.95%2B-blue)](https://code.visualstudio.com/)
-[![Version](https://img.shields.io/badge/version-0.2.31-blue)](https://github.com/RJRYT/vscode-coding-agent/releases/tag/v0.2.31)
+[![Version](https://img.shields.io/badge/version-0.3.0-blue)](https://github.com/RJRYT/vscode-coding-agent/releases/tag/v0.3.0)
 
 A workspace-aware coding assistant for VS Code, powered by NVIDIA Nemotron through an OpenAI-compatible API. Ask questions about your project, search and inspect workspace files, and propose code changes from the editor. Proposed file edits include a diff for review, and Git mutations require approval by default.
 

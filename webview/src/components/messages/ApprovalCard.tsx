@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ApprovalItem, ApprovalAction } from '../../types/agent';
 import { useAgent } from '../../context/AgentContext';
+import { Button } from '../ui/Button';
 
 export function ApprovalCard({ item }: { item: ApprovalItem }) {
   const { post } = useAgent();
@@ -37,21 +38,21 @@ export function ApprovalCard({ item }: { item: ApprovalItem }) {
               : 'Approval required · choose Allow once or Cancel'}
           </p>
           <div className="actions">
-            <button className="danger" disabled={submitting} onClick={() => finish('cancel')}>
+            <Button variant="danger" disabled={submitting} onClick={() => finish('cancel')}>
               Cancel
-            </button>
-            <button className="primary" disabled={submitting} onClick={() => finish('allowOnce')}>
+            </Button>
+            <Button variant="primary" disabled={submitting} onClick={() => finish('allowOnce')}>
               Allow once
-            </button>
+            </Button>
             {item.approvalKind === 'command' && (
-              <button
-                className="primary"
+              <Button
+                variant="primary"
                 disabled={submitting}
                 title="Remember this exact command for future requests in this workspace"
                 onClick={() => finish('allow')}
               >
                 Always allow
-              </button>
+              </Button>
             )}
           </div>
         </>

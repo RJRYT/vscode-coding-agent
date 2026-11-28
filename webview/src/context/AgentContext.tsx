@@ -15,7 +15,9 @@ interface AgentContextValue {
   state: ReturnType<typeof useAgentState>['state'];
   dispatchMessage: (message: unknown) => void;
   post: (message: Record<string, unknown>) => void;
-  setScreen: (screen: 'onboarding' | 'list' | 'chat' | 'settings') => void;
+  navigate: (screen: 'onboarding' | 'list' | 'chat' | 'settings') => void;
+  goBack: () => void;
+  refreshCurrentView: () => void;
   setToast: (message: string, kind?: 'error' | 'success' | 'info') => void;
   contextOptions: () => ContextOptions;
   toggleContext: (kind: string) => void;
@@ -33,14 +35,32 @@ export function AgentProvider({ children }: PropsWithChildren) {
   const { postMessage, getPersistedState, setPersistedState } = useVSCode();
   const { state, dispatch } = useAgentState();
   const didInitialize = useRef(false);
+  const history = useRef<Array<'onboarding' | 'list' | 'chat' | 'settings'>>([]);
   const dispatchMessage = useCallback((message: unknown) => dispatch(message), []);
   const post = useCallback(
     (message: Record<string, unknown>) => postMessage(message),
     [postMessage]
   );
-  const setScreen = useCallback((screen: 'onboarding' | 'list' | 'chat' | 'settings') => {
-    dispatch({ type: '__screen', screen });
+  const navigate = useCallback(
+    (screen: 'onboarding' | 'list' | 'chat' | 'settings') => {
+      if (screen !== state.screen) history.current.push(state.screen);
+      dispatch({ type: '__navigate', screen });
+    },
+    [state.screen]
+  );
+  const goBack = useCallback(() => {
+    const previous = history.current.pop();
+    dispatch({ type: '__screen', screen: previous || 'list' });
   }, []);
+  const refreshCurrentView = useCallback(() => {
+    if (state.screen === 'list') {
+      dispatch({ type: '__refreshChatsStart' });
+      post({ type: 'refreshChats' });
+    } else if (state.screen === 'chat') {
+      dispatch({ type: '__refreshChatStart' });
+      post({ type: 'refreshCurrentChat' });
+    } else post({ type: 'refreshSettings' });
+  }, [state.screen, post]);
   const setToast = useCallback((message: string, kind: 'error' | 'success' | 'info' = 'info') => {
     dispatch({ type: '__toast', message, kind });
   }, []);
@@ -88,7 +108,9 @@ export function AgentProvider({ children }: PropsWithChildren) {
       state,
       dispatchMessage,
       post,
-      setScreen,
+      navigate,
+      goBack,
+      refreshCurrentView,
       setToast,
       contextOptions,
       toggleContext,
@@ -99,7 +121,9 @@ export function AgentProvider({ children }: PropsWithChildren) {
       state,
       dispatchMessage,
       post,
-      setScreen,
+      navigate,
+      goBack,
+      refreshCurrentView,
       setToast,
       contextOptions,
       toggleContext,

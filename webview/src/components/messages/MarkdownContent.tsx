@@ -2,6 +2,7 @@ import React, { type ComponentProps } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useAgent } from '../../context/AgentContext';
+import { Button } from '../ui/Button';
 
 export function MarkdownContent({ content }: { content: string }) {
   const { setToast } = useAgent();
@@ -26,8 +27,8 @@ export function MarkdownContent({ content }: { content: string }) {
             return (
               <div className="codeWrap">
                 <pre>{children}</pre>
-                <button
-                  type="button"
+                <Button
+                  size="sm"
                   className="copyBtn codeCopy"
                   aria-label="Copy code"
                   title="Copy code"
@@ -41,7 +42,7 @@ export function MarkdownContent({ content }: { content: string }) {
                   }}
                 >
                   Copy
-                </button>
+                </Button>
               </div>
             );
           },

@@ -104,6 +104,8 @@ export interface AgentState {
   toast: { message: string; kind: 'error' | 'success' | 'info' } | null;
   lastPrompt: string;
   lastContextOptions: ContextOptions;
+  chatsLoading: boolean;
+  chatRefreshing: boolean;
 }
 
 export const initialAgentState: AgentState = {
@@ -124,6 +126,8 @@ export const initialAgentState: AgentState = {
   toast: null,
   lastPrompt: '',
   lastContextOptions: {},
+  chatsLoading: true,
+  chatRefreshing: false,
 };
 
 function findLastIndex<T>(items: T[], predicate: (item: T, index: number) => boolean): number {
@@ -214,6 +218,14 @@ export function agentReducer(state: AgentState, message: any): AgentState {
       };
     case '__screen':
       return { ...state, screen: message.screen };
+    case '__navigate':
+      return { ...state, screen: message.screen };
+    case 'openNewChat':
+      return { ...state, screen: 'chat' };
+    case '__refreshChatsStart':
+      return { ...state, chatsLoading: true };
+    case '__refreshChatStart':
+      return { ...state, chatRefreshing: true };
     case '__toastClear':
       return { ...state, toast: null };
     case '__toast':
@@ -231,7 +243,9 @@ export function agentReducer(state: AgentState, message: any): AgentState {
         config: message.config || {},
         chats: message.chats || [],
         contextSources: message.contextSources || [],
-        screen: message.hasKey ? 'list' : 'onboarding',
+        chatsLoading: false,
+        chatRefreshing: false,
+        screen: message.hasKey ? (message.restoreChatId ? 'chat' : 'list') : 'onboarding',
         status: message.hasKey
           ? 'Ready · NVIDIA API key configured'
           : 'Add your NVIDIA API key in Settings',
@@ -254,7 +268,11 @@ export function agentReducer(state: AgentState, message: any): AgentState {
     case 'configUpdated':
       return { ...state, config: { ...state.config, ...(message.config || {}) } };
     case 'chatsUpdated':
-      return { ...state, chats: Array.isArray(message.chats) ? message.chats : [] };
+      return {
+        ...state,
+        chatsLoading: false,
+        chats: Array.isArray(message.chats) ? message.chats : [],
+      };
     case 'assistantStart': {
       const timeline = [...state.timeline];
       if (
@@ -263,7 +281,7 @@ export function agentReducer(state: AgentState, message: any): AgentState {
       )
         timeline.pop();
       timeline.push({ id: id(), kind: 'assistant', content: '', reasoning: '' });
-      return { ...state, timeline, screen: 'chat', busy: true, status: 'Thinking…' };
+      return { ...state, timeline, busy: true, status: 'Thinking…' };
     }
     case 'assistantResume': {
       const timeline = [...state.timeline];
@@ -351,25 +369,31 @@ export function agentReducer(state: AgentState, message: any): AgentState {
         };
       return { ...state, timeline };
     }
-    case 'approval':
+    case 'approval': {
+      const approval: ApprovalItem = {
+        id: String(message.id),
+        kind: 'approval',
+        title: String(message.title || 'Permission required'),
+        summary: message.summary,
+        path: message.path,
+        command: message.command,
+        diff: message.diff,
+        approvalKind: String(message.kind || 'command'),
+        state: 'pending',
+      };
+      const exists = state.timeline.some(
+        (item) => item.kind === 'approval' && item.id === approval.id
+      );
       return {
         ...state,
-        timeline: [
-          ...state.timeline,
-          {
-            id: String(message.id),
-            kind: 'approval',
-            title: String(message.title || 'Permission required'),
-            summary: message.summary,
-            path: message.path,
-            command: message.command,
-            diff: message.diff,
-            approvalKind: String(message.kind || 'command'),
-            state: 'pending',
-          },
-        ],
+        timeline: exists
+          ? state.timeline.map((item) =>
+              item.kind === 'approval' && item.id === approval.id ? approval : item
+            )
+          : [...state.timeline, approval],
         status: 'Waiting for your approval…',
       };
+    }
     case 'approvalResolved':
       return {
         ...state,
@@ -447,8 +471,23 @@ export function agentReducer(state: AgentState, message: any): AgentState {
         toast: index < 0 ? { message: text, kind: 'error' } : state.toast,
       };
     }
-    case 'chatCreated':
-      return { ...state, restored: true, currentChatId: message.id || null, screen: 'chat' };
+    case 'chatCreated': {
+      const chatId = String(message.id || '');
+      const existing = state.chats.some((chat) => chat.id === chatId);
+      const created: ChatSummary = {
+        id: chatId,
+        title: String(message.title || 'New chat'),
+        preview: '',
+        updatedAt: Date.now(),
+        messageCount: 1,
+      };
+      return {
+        ...state,
+        restored: true,
+        currentChatId: chatId || null,
+        chats: chatId && !existing ? [created, ...state.chats] : state.chats,
+      };
+    }
     case 'chatTitleUpdated':
       return {
         ...state,
@@ -460,21 +499,34 @@ export function agentReducer(state: AgentState, message: any): AgentState {
       return {
         ...state,
         restored: true,
+        chatRefreshing: false,
         currentChatId: message.id || null,
-        screen: 'chat',
         timeline: restoreTimeline(message.messages || []),
         busy: !!message.busy,
-        status: message.busy ? 'Working…' : 'Ready',
+        status: message.busy ? String(message.status || 'Working…') : 'Ready',
+      };
+    case 'chatSnapshot':
+      return {
+        ...state,
+        restored: true,
+        chatRefreshing: false,
+        currentChatId: message.id || null,
+        timeline:
+          message.busy && state.currentChatId === (message.id || null)
+            ? state.timeline
+            : restoreTimeline(message.messages || []),
+        busy: !!message.busy,
+        status: message.busy ? String(message.status || state.status || 'Working…') : 'Ready',
       };
     case 'reset':
       return {
         ...state,
         restored: true,
         currentChatId: null,
-        screen: 'chat',
         timeline: [],
         busy: false,
         status: 'New chat',
+        chatRefreshing: false,
       };
     case 'contextPreview':
       return {

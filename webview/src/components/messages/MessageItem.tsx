@@ -5,9 +5,16 @@ import { MarkdownContent } from './MarkdownContent';
 import { ToolActivity } from './ToolActivity';
 import { ApprovalCard } from './ApprovalCard';
 import { Icon } from '../shared/Icon';
+import { IconButton } from '../ui/IconButton';
 
-export function MessageItem({ item }: { item: TimelineItem }) {
-  const { state, post, dispatchMessage, setScreen } = useAgent();
+export function MessageItem({
+  item,
+  latestAssistantId,
+}: {
+  item: TimelineItem;
+  latestAssistantId?: string;
+}) {
+  const { state, post, dispatchMessage, navigate, rememberPrompt, appendUser } = useAgent();
   const [reasoningOpen, setReasoningOpen] = useState(false);
   const copy = async (text: string) => {
     try {
@@ -21,9 +28,25 @@ export function MessageItem({ item }: { item: TimelineItem }) {
       <article className="message user">
         <div className="content">{item.content}</div>
         <div className="msgCopyRow">
-          <button className="copyBtn" onClick={() => void copy(item.content)}>
-            <Icon name="copy" size={13} /> Copy
-          </button>
+          <IconButton
+            className="copyBtn"
+            label="Edit prompt"
+            onClick={() => {
+              navigate('chat');
+              window.dispatchEvent(
+                new CustomEvent('nemotron:restorePrompt', { detail: item.content })
+              );
+            }}
+          >
+            <Icon name="edit" size={13} />
+          </IconButton>
+          <IconButton
+            className="copyBtn"
+            label="Copy prompt"
+            onClick={() => void copy(item.content)}
+          >
+            <Icon name="copy" size={13} />
+          </IconButton>
         </div>
       </article>
     );
@@ -58,40 +81,35 @@ export function MessageItem({ item }: { item: TimelineItem }) {
         {item.error && (
           <div className="msgError" role="alert">
             <div className="errorMessage">{item.error}</div>
-            {state.lastPrompt && (
-              <div className="errorActions">
-                <button
-                  className="primary"
-                  disabled={state.busy}
-                  onClick={() => {
-                    dispatchMessage({ type: '__busy', value: true, status: 'Retrying request…' });
-                    post({
-                      type: 'send',
-                      text: state.lastPrompt,
-                      contextOptions: state.lastContextOptions,
-                    });
-                  }}
-                >
-                  Retry request
-                </button>
-                <button
-                  onClick={() => {
-                    setScreen('chat');
-                    window.dispatchEvent(
-                      new CustomEvent('nemotron:restorePrompt', { detail: state.lastPrompt })
-                    );
-                  }}
-                >
-                  Edit prompt
-                </button>
-              </div>
-            )}
           </div>
         )}
-        <div className="msgCopyRow">
-          <button className="copyBtn" onClick={() => void copy(item.content)}>
-            <Icon name="copy" size={13} /> Copy
-          </button>
+        <div className="msgCopyRow assistantActions">
+          {state.lastPrompt && item.id === latestAssistantId && (
+            <IconButton
+              className="copyBtn"
+              label="Retry request"
+              disabled={state.busy}
+              onClick={() => {
+                rememberPrompt(state.lastPrompt, state.lastContextOptions);
+                appendUser(state.lastPrompt);
+                dispatchMessage({ type: '__busy', value: true, status: 'Retrying request…' });
+                post({
+                  type: 'send',
+                  text: state.lastPrompt,
+                  contextOptions: state.lastContextOptions,
+                });
+              }}
+            >
+              <Icon name="retry" size={13} />
+            </IconButton>
+          )}
+          <IconButton
+            className="copyBtn"
+            label="Copy response"
+            onClick={() => void copy(item.content)}
+          >
+            <Icon name="copy" size={13} />
+          </IconButton>
         </div>
       </article>
     );

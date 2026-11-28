@@ -69,6 +69,7 @@ export class NemotronAgentView implements vscode.WebviewViewProvider {
   resetConversation(): void {
     this.agent?.resetConversation();
     this.currentChatId = null;
+    this.post({ type: 'openNewChat' });
   }
 
   private async handleMessage(rawMessage: unknown): Promise<void> {
@@ -103,6 +104,11 @@ export class NemotronAgentView implements vscode.WebviewViewProvider {
             codeStyle: config.codeStyle,
           },
           chats,
+          restoreChatId:
+            typeof message.chatId === 'string' &&
+            (this.agent?.currentChat === message.chatId || !!this.store?.getChat(message.chatId))
+              ? message.chatId
+              : null,
           contextSources: contextSources.all().map(({ id, label }) => ({ id, label })),
         });
         const restoreId = typeof message.chatId === 'string' ? message.chatId : '';
@@ -267,6 +273,40 @@ export class NemotronAgentView implements vscode.WebviewViewProvider {
       }
       case 'refreshChats': {
         this.post({ type: 'chatsUpdated', chats: this.store ? this.store.listChats() : [] });
+        break;
+      }
+      case 'refreshCurrentChat': {
+        // Read-only snapshot: never call loadChat() here because it aborts an active request.
+        this.post({
+          type: 'chatSnapshot',
+          id: this.agent?.currentChat ?? null,
+          messages: this.agent?.currentMessages ?? [],
+          busy: this.agent?.isBusy === true,
+        });
+        for (const pending of this.pending.values())
+          this.post({ type: 'approval', ...pending.payload });
+        break;
+      }
+      case 'refreshSettings': {
+        const config = getNemotronAgentConfig();
+        this.post({
+          type: 'configUpdated',
+          config: {
+            reasoning: config.reasoning,
+            persona: config.persona,
+            memoryEnabled: config.memoryEnabled,
+            autoSaveChats: config.autoSaveChats,
+            autoMode: config.autoMode,
+            model: config.model,
+            baseUrl: config.baseUrl,
+            maxTokens: config.maxTokens,
+            maxToolRounds: config.maxToolRounds,
+            tone: vscode.workspace.getConfiguration('nemotronAgent').get<string>('tone', ''),
+            expertise: config.expertise,
+            responseLanguage: config.responseLanguage,
+            codeStyle: config.codeStyle,
+          },
+        });
         break;
       }
       case 'setPerson': {

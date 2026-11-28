@@ -45,4 +45,36 @@ describe('React webview agent reducer', () => {
     expect(state.timeline[1]).toMatchObject({ kind: 'assistant', error: 'The request failed.' });
     expect(state.busy).toBe(false);
   });
+  it('keeps live streamed content and reasoning when a read-only refresh arrives during generation', () => {
+    let state = agentReducer(initialAgentState, { type: 'chatLoaded', id: 'chat-live', busy: true, messages: [] });
+    state = agentReducer(state, { type: 'assistantStart' });
+    state = agentReducer(state, { type: 'reasoningDelta', text: 'Inspecting the project…' });
+    state = agentReducer(state, { type: 'delta', text: 'I found the issue.' });
+    const before = state.timeline;
+    state = agentReducer(state, { type: 'chatSnapshot', id: 'chat-live', busy: true, messages: [{ role: 'user', content: 'old persisted snapshot' }] });
+
+    expect(state.timeline).toBe(before);
+    expect(state.timeline.find((item) => item.kind === 'assistant')).toMatchObject({ content: 'I found the issue.', reasoning: 'Inspecting the project…' });
+    expect(state.busy).toBe(true);
+  });
+
+  it('does not duplicate pending approval cards when a chat snapshot is refreshed', () => {
+    let state = agentReducer(initialAgentState, { type: 'approval', id: 'approval-live', kind: 'command', title: 'Run tests', command: 'npm test' });
+    state = agentReducer(state, { type: 'approval', id: 'approval-live', kind: 'command', title: 'Run tests', command: 'npm test' });
+    expect(state.timeline.filter((item) => item.kind === 'approval')).toHaveLength(1);
+  });
+
+  it('keeps the chat-list screen visible while background streaming continues', () => {
+    let state = agentReducer(initialAgentState, { type: 'ready', hasKey: true, chats: [] });
+    state = agentReducer(state, { type: 'chatCreated', id: 'chat-background', title: 'Background task' });
+    state = agentReducer(state, { type: '__navigate', screen: 'list' });
+    state = agentReducer(state, { type: 'assistantStart' });
+    state = agentReducer(state, { type: 'reasoningDelta', text: 'Working through the task…' });
+
+    expect(state.screen).toBe('list');
+    expect(state.busy).toBe(true);
+    expect(state.status).toBe('Thinking…');
+    expect(state.chats[0]).toMatchObject({ id: 'chat-background', title: 'Background task' });
+  });
+
 });

@@ -114,27 +114,34 @@ function findWhitespaceEquivalent(
   const sourceLines = lineRecords(source);
   if (!anchorLines.length || anchorLines.some((line) => !line.text.trim())) return undefined;
   const expected = anchorLines.map((line) => line.text.trim());
-  const matches: number[] = [];
-  for (let start = 0; start <= sourceLines.length - expected.length; start++) {
-    let matchesBlock = true;
-    for (let offset = 0; offset < expected.length; offset++) {
-      if (sourceLines[start + offset].text.trim() !== expected[offset]) {
-        matchesBlock = false;
-        break;
-      }
-    }
-    if (matchesBlock) matches.push(start);
-    if (matches.length > 1) throw new Error('ambiguous');
+  // KMP avoids the previous O(sourceLines × anchorLines) nested scan for large files.
+  const actual = sourceLines.map((line) => line.text.trim());
+  const prefix = new Array<number>(expected.length).fill(0);
+  for (let index = 1, matched = 0; index < expected.length; index++) {
+    while (matched > 0 && expected[index] !== expected[matched]) matched = prefix[matched - 1];
+    if (expected[index] === expected[matched]) matched++;
+    prefix[index] = matched;
   }
-  if (!matches.length) return undefined;
-  const first = sourceLines[matches[0]];
-  const last = sourceLines[matches[0] + expected.length - 1];
+  let matched = 0;
+  let matchStart = -1;
+  for (let index = 0; index < actual.length; index++) {
+    while (matched > 0 && actual[index] !== expected[matched]) matched = prefix[matched - 1];
+    if (actual[index] === expected[matched]) matched++;
+    if (matched === expected.length) {
+      if (matchStart >= 0) throw new Error('ambiguous');
+      matchStart = index - expected.length + 1;
+      matched = prefix[matched - 1];
+    }
+  }
+  if (matchStart < 0) return undefined;
+  const first = sourceLines[matchStart];
+  const last = sourceLines[matchStart + expected.length - 1];
   const replacementLines = normalizeNewlines(replacement).split('\n');
   const adjusted = replacementLines
     .map((line, index) => {
       if (!line.trim()) return line;
       const anchorLine = anchorLines[Math.min(index, anchorLines.length - 1)].text;
-      const sourceLine = sourceLines[matches[0] + Math.min(index, expected.length - 1)].text;
+      const sourceLine = sourceLines[matchStart + Math.min(index, expected.length - 1)].text;
       const anchorIndent = anchorLine.match(/^[\t ]*/)?.[0] ?? '';
       const sourceIndent = sourceLine.match(/^[\t ]*/)?.[0] ?? '';
       if (anchorIndent === sourceIndent) return line;

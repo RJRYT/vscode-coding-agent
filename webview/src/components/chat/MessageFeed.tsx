@@ -5,6 +5,9 @@ import { MessageItem } from '../messages/MessageItem';
 export function MessageFeed() {
   const { state } = useAgent();
   const feed = useRef<HTMLDivElement>(null);
+  const latestAssistantId = [...state.timeline]
+    .reverse()
+    .find((item) => item.kind === 'assistant')?.id;
   useEffect(() => {
     const node = feed.current;
     if (!node) return;
@@ -62,7 +65,9 @@ export function MessageFeed() {
           </div>
         </div>
       ) : (
-        state.timeline.map((item) => <MessageItem key={item.id} item={item} />)
+        state.timeline.map((item) => (
+          <MessageItem key={item.id} item={item} latestAssistantId={latestAssistantId} />
+        ))
       )}
     </div>
   );

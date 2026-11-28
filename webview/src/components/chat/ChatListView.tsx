@@ -2,9 +2,12 @@ import { useMemo, useState } from 'react';
 import { useAgent } from '../../context/AgentContext';
 import { Icon } from '../shared/Icon';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
+import { IconButton } from '../ui/IconButton';
+import { TextInput } from '../ui/TextInput';
+import { Button } from '../ui/Button';
 
 export function ChatListView() {
-  const { state, post, setScreen } = useAgent();
+  const { state, post, navigate, setToast } = useAgent();
   const [query, setQuery] = useState('');
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameTitle, setRenameTitle] = useState('');
@@ -19,6 +22,17 @@ export function ChatListView() {
     [state.chats, query]
   );
   const selected = state.chats.find((chat) => chat.id === deleteId);
+  const openChat = (id: string) => {
+    if (state.busy && id !== state.currentChatId) {
+      setToast(
+        'The current request is still running. Return to it or stop it before switching chats.',
+        'info'
+      );
+      return;
+    }
+    navigate('chat');
+    if (id !== state.currentChatId) post({ type: 'loadChat', id });
+  };
   return (
     <section className="chatListView flex-1 overflow-auto">
       <div className="chatListInner mx-auto w-full max-w-3xl">
@@ -28,7 +42,19 @@ export function ChatListView() {
             <p>Continue a previous task or start something new.</p>
           </div>
         </div>
-        <input
+        {state.busy && (
+          <button type="button" className="activeTaskBanner" onClick={() => navigate('chat')}>
+            <span className="activeTaskPulse" />
+            <span className="activeTaskCopy">
+              <b>Agent is working</b>
+              <small>
+                {state.status || 'Processing your request…'} · Click to return to the conversation
+              </small>
+            </span>
+            <Icon name="chevronRight" />
+          </button>
+        )}
+        <TextInput
           className="search"
           placeholder="Search chats…"
           autoComplete="off"
@@ -38,7 +64,17 @@ export function ChatListView() {
         />
         <div className="list flex flex-1 flex-col gap-1 overflow-auto">
           <div id="chatList">
-            {shown.length === 0 ? (
+            {state.chatsLoading ? (
+              <div className="chatSkeletonList" aria-label="Loading chats">
+                {Array.from({ length: 5 }, (_, index) => (
+                  <div className="chatSkeleton" key={index}>
+                    <span />
+                    <i />
+                    <b />
+                  </div>
+                ))}
+              </div>
+            ) : shown.length === 0 ? (
               <div className="empty">
                 {query
                   ? 'No chats match your search.'
@@ -55,16 +91,12 @@ export function ChatListView() {
                     role="button"
                     tabIndex={0}
                     onClick={() => {
-                      if (renameId !== chat.id) {
-                        setScreen('chat');
-                        post({ type: 'loadChat', id: chat.id });
-                      }
+                      if (renameId !== chat.id) openChat(chat.id);
                     }}
                     onKeyDown={(event) => {
                       if ((event.key === 'Enter' || event.key === ' ') && renameId !== chat.id) {
                         event.preventDefault();
-                        setScreen('chat');
-                        post({ type: 'loadChat', id: chat.id });
+                        openChat(chat.id);
                       }
                     }}
                   >
@@ -84,8 +116,10 @@ export function ChatListView() {
                           autoFocus
                         />
                         <span className="renameActions">
-                          <button
-                            className="renameBtn primary"
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            className="renameBtn"
                             onClick={() => {
                               if (renameTitle.trim())
                                 post({
@@ -97,42 +131,46 @@ export function ChatListView() {
                             }}
                           >
                             Save
-                          </button>
-                          <button className="renameBtn" onClick={() => setRenameId(null)}>
+                          </Button>
+                          <Button size="sm" className="renameBtn" onClick={() => setRenameId(null)}>
                             Cancel
-                          </button>
+                          </Button>
                         </span>
                       </span>
                     ) : (
                       <>
                         <span className="title">{chat.title || 'Untitled chat'}</span>
                         <span className="sub">
-                          {new Date(chat.updatedAt).toLocaleString()} · {chat.messageCount || 0}{' '}
-                          messages
+                          {chat.id === state.currentChatId && state.busy ? (
+                            <span className="chatStatusLive">
+                              <i /> {state.status || 'Working…'}
+                            </span>
+                          ) : (
+                            `${new Date(chat.updatedAt).toLocaleString()} · ${chat.messageCount || 0} messages`
+                          )}
                         </span>
                       </>
                     )}
                   </div>
                   <div className="actions">
-                    <button
+                    <IconButton
                       className="chatAction iconOnly"
-                      title="Rename chat"
-                      aria-label="Rename chat"
+                      label="Rename chat"
                       onClick={() => {
                         setRenameId(chat.id);
                         setRenameTitle(chat.title || '');
                       }}
                     >
                       <Icon name="edit" size={14} />
-                    </button>
-                    <button
+                    </IconButton>
+                    <IconButton
                       className="chatAction iconOnly danger"
-                      title="Delete chat"
-                      aria-label="Delete chat"
+                      label="Delete chat"
+                      disabled={state.busy && chat.id === state.currentChatId}
                       onClick={() => setDeleteId(chat.id)}
                     >
                       <Icon name="trash" size={14} />
-                    </button>
+                    </IconButton>
                   </div>
                 </article>
               ))

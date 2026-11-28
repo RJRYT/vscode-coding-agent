@@ -1,6 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useAgent } from '../../context/AgentContext';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
+import { TextInput } from '../ui/TextInput';
+import { Select } from '../ui/Select';
+import { Button } from '../ui/Button';
 
 export function SettingsView() {
   const { state, post, setToast } = useAgent();
@@ -82,19 +85,19 @@ export function SettingsView() {
             <span className="desc">Stored securely in VS Code Secret Storage.</span>
           </div>
           <div className="keyActions">
-            <button className="primary" onClick={() => post({ type: 'setKey' })}>
+            <Button variant="primary" onClick={() => post({ type: 'setKey' })}>
               Set / Update key
-            </button>
-            <button className="danger" onClick={() => post({ type: 'clearKey' })}>
+            </Button>
+            <Button variant="danger" onClick={() => post({ type: 'clearKey' })}>
               Remove
-            </button>
+            </Button>
           </div>
         </div>
       </div>
       <div className="section">
         <h3>Model</h3>
         <SettingRow label="Model ID" description="NVIDIA NIM model to use.">
-          <input
+          <TextInput
             className="text"
             value={model}
             onChange={(e) => setModel(e.target.value)}
@@ -102,7 +105,7 @@ export function SettingsView() {
           />
         </SettingRow>
         <SettingRow label="Base URL" description="OpenAI-compatible API endpoint.">
-          <input
+          <TextInput
             className="text"
             value={baseUrl}
             onChange={(e) => setBaseUrl(e.target.value)}
@@ -110,7 +113,7 @@ export function SettingsView() {
           />
         </SettingRow>
         <SettingRow label="Max output tokens" description="Tokens per model turn (1024–65536).">
-          <input
+          <TextInput
             className="text narrow"
             type="number"
             min="1024"
@@ -124,7 +127,7 @@ export function SettingsView() {
           label="Max tool rounds"
           description="Max consecutive tool-calling rounds per request."
         >
-          <input
+          <TextInput
             className="text narrow"
             type="number"
             min="1"
@@ -187,7 +190,7 @@ export function SettingsView() {
       <div className="section">
         <h3>Assistant preferences</h3>
         <SettingRow label="Persona" description="How the assistant approaches your requests.">
-          <select
+          <Select
             className="text"
             value={persona}
             onChange={(e) => setPersona(e.target.value)}
@@ -198,10 +201,10 @@ export function SettingsView() {
             <option value="pragmatic pair programmer">Pragmatic pair programmer</option>
             <option value="careful code reviewer">Careful code reviewer</option>
             <option value="patient programming mentor">Patient programming mentor</option>
-          </select>
+          </Select>
         </SettingRow>
         <SettingRow label="Tone" description="Communication style.">
-          <select
+          <Select
             className="text"
             value={tone}
             onChange={(e) => setTone(e.target.value)}
@@ -212,10 +215,10 @@ export function SettingsView() {
             <option value="detailed and explanatory">Detailed</option>
             <option value="friendly and conversational">Friendly</option>
             <option value="formal and professional">Professional</option>
-          </select>
+          </Select>
         </SettingRow>
         <SettingRow label="Expertise" description="Primary technical focus for recommendations.">
-          <select
+          <Select
             className="text"
             value={expertise}
             onChange={(e) => setExpertise(e.target.value)}
@@ -239,13 +242,13 @@ export function SettingsView() {
             <option value="DevOps and deployment">DevOps / Deployment</option>
             <option value="Testing and debugging">Testing / Debugging</option>
             <option value="Application security">Application Security</option>
-          </select>
+          </Select>
         </SettingRow>
         <SettingRow
           label="Response language"
           description="Language used for explanations and conversation."
         >
-          <select
+          <Select
             className="text"
             value={language}
             onChange={(e) => setLanguage(e.target.value)}
@@ -255,10 +258,10 @@ export function SettingsView() {
             <option>English</option>
             <option>Malayalam</option>
             <option>Hindi</option>
-          </select>
+          </Select>
         </SettingRow>
         <SettingRow label="Code style" description="Preferred implementation style.">
-          <select
+          <Select
             className="text"
             value={codeStyle}
             onChange={(e) => setCodeStyle(e.target.value)}
@@ -268,7 +271,7 @@ export function SettingsView() {
             <option value="minimal focused changes">Minimal focused changes</option>
             <option value="TypeScript-first">TypeScript-first</option>
             <option value="JavaScript-first">JavaScript-first</option>
-          </select>
+          </Select>
         </SettingRow>
       </div>
       {confirm === 'auto' && (

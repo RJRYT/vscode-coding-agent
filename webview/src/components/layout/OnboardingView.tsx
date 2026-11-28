@@ -1,4 +1,5 @@
 import { useAgent } from '../../context/AgentContext';
+import { Button } from '../ui/Button';
 export function OnboardingView() {
   const { post } = useAgent();
   return (
@@ -29,10 +30,10 @@ export function OnboardingView() {
           </li>
         </ol>
         <div className="onboardingActions">
-          <button className="primary" onClick={() => post({ type: 'openApiKeyPage' })}>
+          <Button variant="primary" onClick={() => post({ type: 'openApiKeyPage' })}>
             Open NVIDIA API keys
-          </button>
-          <button onClick={() => post({ type: 'setKey' })}>I have a key — enter it</button>
+          </Button>
+          <Button onClick={() => post({ type: 'setKey' })}>I have a key — enter it</Button>
         </div>
         <p className="onboardingPrivacy">
           Your key is stored in VS Code Secret Storage and is never shown in the chat.

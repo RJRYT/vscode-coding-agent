@@ -1,52 +1,59 @@
 import { useAgent } from '../../context/AgentContext';
 import { Icon } from '../shared/Icon';
+import { IconButton } from '../ui/IconButton';
 
 export function AppHeader() {
-  const { state, post, setScreen } = useAgent();
+  const { state, post, navigate, goBack, refreshCurrentView } = useAgent();
+  const showBack = state.screen !== 'list' && state.screen !== 'onboarding';
   return (
-    <header className="top flex h-11 shrink-0 items-center justify-between gap-3 border-b px-3">
-      {state.screen !== 'list' && state.screen !== 'onboarding' && (
-        <button
-          className="icon"
-          title="Back to chats"
-          aria-label="Back to chats"
-          onClick={() => setScreen('list')}
-        >
-          <Icon name="back" />
-        </button>
-      )}
-      <div className="brandBlock">
-        <div className="brand">Nemotron Agent</div>
-        <div className="sub">Workspace coding assistant</div>
+    <header className="top appHeader flex h-11 shrink-0 items-center justify-between gap-3 border-b px-3">
+      <div className="headerLeading">
+        {showBack && (
+          <IconButton label="Go back" title="Go back" onClick={goBack}>
+            <Icon name="back" />
+          </IconButton>
+        )}
+        <div className="brandBlock">
+          <div className="brand">Nemotron Agent</div>
+          <div className="sub">
+            {state.screen === 'settings'
+              ? 'Settings'
+              : state.screen === 'list'
+                ? 'Your workspace'
+                : 'Workspace coding assistant'}
+          </div>
+        </div>
       </div>
       <div className="controls">
-        <button
-          className="icon"
-          title="Refresh chats"
-          aria-label="Refresh chats"
-          onClick={() => post({ type: 'refreshChats' })}
+        <IconButton
+          label={state.screen === 'list' ? 'Refresh chat list' : 'Refresh current view'}
+          title={state.screen === 'list' ? 'Refresh chats' : 'Refresh view'}
+          onClick={refreshCurrentView}
+          disabled={state.chatsLoading || state.chatRefreshing}
         >
-          <Icon name="refresh" />
-        </button>
-        <button
-          className="icon"
-          title="New chat"
-          aria-label="New chat"
+          <Icon
+            name="refresh"
+            className={state.chatsLoading || state.chatRefreshing ? 'animate-spin' : ''}
+          />
+        </IconButton>
+        <IconButton
+          label="New chat"
+          title={
+            state.busy
+              ? 'Wait for the active request to finish before starting another chat'
+              : 'New chat'
+          }
+          disabled={state.busy}
           onClick={() => {
-            setScreen('chat');
+            navigate('chat');
             post({ type: 'newChat' });
           }}
         >
           <Icon name="plus" />
-        </button>
-        <button
-          className="icon"
-          title="Settings"
-          aria-label="Settings"
-          onClick={() => setScreen('settings')}
-        >
+        </IconButton>
+        <IconButton label="Settings" title="Settings" onClick={() => navigate('settings')}>
           <Icon name="settings" />
-        </button>
+        </IconButton>
       </div>
     </header>
   );

@@ -2,6 +2,8 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { useAgent } from '../../context/AgentContext';
 import { Icon } from '../shared/Icon';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
+import { IconButton } from '../ui/IconButton';
+import { Button } from '../ui/Button';
 
 const builtInSources = [
   { id: 'activeEditor', label: '@ActiveFile' },
@@ -17,7 +19,6 @@ export function Composer() {
     toggleContext,
     rememberPrompt,
     appendUser,
-    setToast,
   } = useAgent();
   const [value, setValue] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
@@ -33,7 +34,6 @@ export function Composer() {
     [state.contextSources]
   );
   const selected = contextKinds.filter((source) => state.selectedContexts.includes(source.id));
-
   useEffect(() => {
     const restore = (event: Event) => {
       const text = (event as CustomEvent<string>).detail;
@@ -47,15 +47,14 @@ export function Composer() {
     return () => window.removeEventListener('nemotron:restorePrompt', restore);
   }, []);
   useEffect(() => {
-    const options = contextOptions();
-    post({ type: 'previewContext', contextOptions: options });
+    post({ type: 'previewContext', contextOptions: contextOptions() });
   }, [state.selectedContexts, contextOptions, post]);
-  const send = (override?: string, retry = false) => {
-    const text = String(override ?? value).trim();
+  const send = () => {
+    const text = value.trim();
     if (!text || state.busy) return;
-    const options = retry ? state.lastContextOptions : contextOptions();
+    const options = contextOptions();
     rememberPrompt(text, options);
-    if (!retry) appendUser(text);
+    appendUser(text);
     dispatchMessage({
       type: '__busy',
       value: true,
@@ -65,33 +64,41 @@ export function Composer() {
     setMenuOpen(false);
     post({ type: 'send', text, contextOptions: options });
   };
+  const format = (before: string, after = before) => {
+    const el = textarea.current;
+    if (!el) return;
+    const start = el.selectionStart,
+      end = el.selectionEnd;
+    const selectedText = value.slice(start, end);
+    const replacement = `${before}${selectedText || 'text'}${after}`;
+    const next = value.slice(0, start) + replacement + value.slice(end);
+    setValue(next);
+    requestAnimationFrame(() => {
+      el.focus();
+      const a = start + before.length,
+        b = a + (selectedText || 'text').length;
+      el.setSelectionRange(a, b);
+    });
+  };
   const addContext = (kind: string) => {
     toggleContext(kind);
-    const source = contextKinds.find((entry) => entry.id === kind);
-    const tag = `@${kind
-      .replace(/([A-Z])/g, ' $1')
-      .trim()
-      .replace(/\s+/g, '')
-      .replace(/\s/g, '')} `;
-    const input = textarea.current;
-    if (input) {
-      const start = input.selectionStart ?? value.length;
-      const end = input.selectionEnd ?? value.length;
-      const next = value.slice(0, start) + tag + value.slice(end);
-      setValue(next);
+    const tag = `@${kind.replace(/([A-Z])/g, ' $1').replace(/\s+/g, '')} `;
+    const el = textarea.current;
+    if (el) {
+      const start = el.selectionStart ?? value.length,
+        end = el.selectionEnd ?? value.length;
+      setValue(value.slice(0, start) + tag + value.slice(end));
       requestAnimationFrame(() => {
-        input.focus();
-        input.setSelectionRange(start + tag.length, start + tag.length);
+        el.focus();
+        el.setSelectionRange(start + tag.length, start + tag.length);
       });
     }
     setMenuOpen(false);
-    if (!source) setToast('Context source unavailable.', 'info');
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Escape') {
-      if (state.busy) {
-        post({ type: 'stop' });
-      } else setMenuOpen(false);
+      if (state.busy) post({ type: 'stop' });
+      else setMenuOpen(false);
     }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
@@ -99,26 +106,7 @@ export function Composer() {
     }
   };
   return (
-    <div className="composer flex shrink-0 flex-col gap-2">
-      <div className="textareaWrap">
-        <textarea
-          ref={textarea}
-          id="prompt"
-          value={value}
-          onChange={(event) => {
-            setValue(event.target.value);
-            setMenuOpen(
-              event.target.value.slice(
-                Math.max(0, event.target.selectionStart - 1),
-                event.target.selectionStart
-              ) === '@'
-            );
-          }}
-          onKeyDown={onKeyDown}
-          placeholder="Ask Nemotron to work on your code… (Enter to send, Shift+Enter for newline, Esc to stop)"
-          aria-label="Message Nemotron"
-        />
-      </div>
+    <div className="composer richComposer flex shrink-0 flex-col gap-2">
       {menuOpen && (
         <div className="contextMenu" role="listbox" aria-label="Add context">
           {contextKinds.map((source) => (
@@ -150,73 +138,116 @@ export function Composer() {
         </div>
       </div>
       {state.contextPreview && state.selectedContexts.length > 0 && (
-        <div
-          className="contextPreview"
-          title={[...state.contextPreview.included, ...state.contextPreview.unavailable].join('\n')}
-        >
+        <div className="contextPreview">
           {state.contextPreview.included.length} context source(s) ready
           {state.contextPreview.unavailable.length
             ? ` · ${state.contextPreview.unavailable.length} unavailable`
             : ''}
         </div>
       )}
-      <div className="composerFoot">
-        <div
-          className={`status ${state.busy ? 'working' : ''}`}
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
-        >
-          {state.status}
+      <div className="richInputShell">
+        <div className="formatToolbar" aria-label="Formatting toolbar">
+          <IconButton label="Bold" title="Bold" onClick={() => format('**')}>
+            <Icon name="bold" />
+          </IconButton>
+          <IconButton label="Italic" title="Italic" onClick={() => format('_')}>
+            <Icon name="italic" />
+          </IconButton>
+          <IconButton label="Inline code" title="Inline code" onClick={() => format('`')}>
+            <Icon name="code" />
+          </IconButton>
+          <IconButton label="Bulleted list" title="Bulleted list" onClick={() => format('- ', '')}>
+            <Icon name="list" />
+          </IconButton>
+          <IconButton
+            label="Insert link"
+            title="Insert link"
+            onClick={() => format('[', '](https://)')}
+          >
+            <Icon name="link" />
+          </IconButton>
+          <span className="formatHint">Markdown supported</span>
         </div>
-        <div className="actions" id="composerActions">
-          <button
-            type="button"
-            className={`toggle toggleIcon ${state.config.autoMode ? 'on' : ''}`}
-            title="Auto mode: skip approval prompts"
-            aria-label="Toggle auto mode"
-            aria-pressed={!!state.config.autoMode}
-            onClick={() => {
-              if (!state.config.autoMode) setConfirmAuto(true);
-              else post({ type: 'toggleAutoMode', enabled: false });
+        <div className="textareaWrap">
+          <textarea
+            ref={textarea}
+            id="prompt"
+            value={value}
+            onChange={(event) => {
+              setValue(event.target.value);
+              const cursor = event.target.selectionStart;
+              setMenuOpen(event.target.value.slice(Math.max(0, cursor - 1), cursor) === '@');
             }}
+            onKeyDown={onKeyDown}
+            placeholder="Ask Nemotron to work on your code…"
+            aria-label="Message Nemotron"
+            rows={3}
+          />
+        </div>
+        <div className="composerInputFoot">
+          <div
+            className={`status ${state.busy ? 'working' : ''}`}
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
           >
-            <Icon name="bolt" />
-          </button>
-          <button
-            type="button"
-            className={`toggle toggleIcon ${state.config.reasoning ? 'on' : ''}`}
-            title="Thinking mode on/off"
-            aria-label="Toggle thinking mode"
-            aria-pressed={!!state.config.reasoning}
-            onClick={() => post({ type: 'toggleReasoning', enabled: !state.config.reasoning })}
-          >
-            <Icon name="brain" />
-          </button>
-          {state.busy ? (
-            <button
+            {state.status}
+          </div>
+          <div className="inputActions">
+            <Button
               type="button"
-              id="stopBtn"
-              className="danger"
-              title="Stop generating"
-              aria-label="Stop generating"
-              onClick={() => post({ type: 'stop' })}
+              variant="ghost"
+              className={`modeButton ${state.config.autoMode ? 'active' : ''}`}
+              title="Auto mode"
+              aria-label="Toggle Auto mode"
+              aria-pressed={!!state.config.autoMode}
+              onClick={() => {
+                if (!state.config.autoMode) setConfirmAuto(true);
+                else post({ type: 'toggleAutoMode', enabled: false });
+              }}
             >
-              <Icon name="stop" />
-            </button>
-          ) : (
-            <button
+              <Icon name="bolt" />
+              <span>Auto</span>
+            </Button>
+            <Button
               type="button"
-              id="sendBtn"
-              className="primary send"
-              title="Send message"
-              aria-label="Send message"
-              disabled={!value.trim()}
-              onClick={() => send()}
+              variant="ghost"
+              className={`modeButton ${state.config.reasoning ? 'active' : ''}`}
+              title="Thinking mode"
+              aria-label="Toggle thinking mode"
+              aria-pressed={!!state.config.reasoning}
+              onClick={() => post({ type: 'toggleReasoning', enabled: !state.config.reasoning })}
             >
-              <Icon name="send" />
-            </button>
-          )}
+              <Icon name="brain" />
+              <span>Think</span>
+            </Button>
+            {state.busy ? (
+              <Button
+                type="button"
+                variant="danger"
+                className="sendControl cancelControl"
+                title="Cancel generation"
+                aria-label="Cancel generation"
+                onClick={() => post({ type: 'stop' })}
+              >
+                <Icon name="stop" />
+                <span>Stop</span>
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="primary"
+                className="sendControl"
+                title="Send message"
+                aria-label="Send message"
+                disabled={!value.trim()}
+                onClick={send}
+              >
+                <Icon name="send" />
+                <span>Send</span>
+              </Button>
+            )}
+          </div>
         </div>
       </div>
       {confirmAuto && (
