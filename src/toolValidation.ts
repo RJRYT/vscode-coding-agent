@@ -218,6 +218,87 @@ function normalizeEdit(item: ToolArguments, index: number, inherited?: string): 
   return { oldText, newText };
 }
 
+/**
+ * JSON requires control characters inside strings (including literal line
+ * breaks copied from source code) to be escaped. Some compatible model
+ * gateways return an otherwise JSON-shaped edits string with those raw
+ * characters. Repair only control characters while inside quoted strings;
+ * leave all other source characters untouched and let JSON.parse validate the
+ * resulting structure.
+ */
+function escapeRawJsonStringControls(input: string): string {
+  let output = '';
+  let inString = false;
+  let escaped = false;
+
+  for (let index = 0; index < input.length; index++) {
+    const char = input[index];
+    const code = input.charCodeAt(index);
+
+    if (inString && !escaped && code < 0x20) {
+      if (char === '\n') output += '\\n';
+      else if (char === '\r') output += '\\r';
+      else if (char === '\t') output += '\\t';
+      else output += `\\u${code.toString(16).padStart(4, '0')}`;
+      continue;
+    }
+
+    output += char;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+    } else if (char === '"') {
+      inString = true;
+    }
+  }
+
+  return output;
+}
+
+/**
+ * Recover providers that escape the JSON object's structural quotes even
+ * though the `edits` field is already a string. Quotes inside source strings
+ * remain escaped; only `\"` encountered outside a JSON string is unwrapped.
+ */
+function unescapeStructuralJsonQuotes(input: string): string {
+  let output = '';
+  let inString = false;
+  let escaped = false;
+
+  for (let index = 0; index < input.length; index++) {
+    const char = input[index];
+    if (char === '\\' && input[index + 1] === '"') {
+      const next = input[index + 2];
+      const isStructuralClosingQuote =
+        inString &&
+        (next === ':' ||
+          next === ',' ||
+          next === '}' ||
+          next === ']' ||
+          next === undefined ||
+          /\s/.test(next));
+      if (!inString || isStructuralClosingQuote) {
+        output += '"';
+        inString = !inString;
+        index++;
+        continue;
+      }
+    }
+
+    output += char;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+    } else if (char === '"') {
+      inString = true;
+    }
+  }
+
+  return output;
+}
+
 function parseEditCollection(value: unknown, args: ToolArguments): unknown {
   if (typeof value !== 'string') return value;
   let candidate = value.trim();
@@ -225,7 +306,8 @@ function parseEditCollection(value: unknown, args: ToolArguments): unknown {
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/, '')
     .trim();
-  for (let attempt = 0; attempt < 3; attempt++) {
+
+  for (let attempt = 0; attempt < 4; attempt++) {
     try {
       const parsed: unknown = JSON.parse(candidate);
       if (typeof parsed === 'string') {
@@ -234,15 +316,28 @@ function parseEditCollection(value: unknown, args: ToolArguments): unknown {
       }
       return parsed;
     } catch {
-      // Some OpenAI-compatible gateways double-encode the value or emit a
-      // single edit at the top level alongside an unusable `edits` field.
-      if (OLD_KEYS.some((key) => typeof args[key] === 'string')) return undefined;
+      // Compatible gateways sometimes escape the structural quotes of an
+      // already-stringified array, then also leave literal source newlines.
+      const unescaped = unescapeStructuralJsonQuotes(candidate);
+      if (unescaped !== candidate) {
+        candidate = unescaped;
+        continue;
+      }
+      const repaired = escapeRawJsonStringControls(candidate);
+      if (repaired !== candidate) {
+        candidate = repaired;
+        continue;
+      }
       break;
     }
   }
+
+  // A few providers send the single-edit shape at the top level as well as an
+  // unusable `edits` field. Prefer that complete, independently validated
+  // operation rather than rejecting it because the redundant field is bad.
   if (OLD_KEYS.some((key) => typeof args[key] === 'string')) return undefined;
   throw new Error(
-    `Invalid edits payload: expected a JSON array or object containing oldText and newText. Received string preview: ${candidate.slice(0, 160)}`
+    `Invalid edits payload: expected a JSON array or object containing oldText and newText. The edits value may be truncated or contain invalid JSON. Received string preview: ${candidate.slice(0, 160)}`
   );
 }
 

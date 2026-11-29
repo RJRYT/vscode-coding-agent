@@ -321,3 +321,29 @@ it('reports malformed edits with a useful payload preview when no fallback exist
     })
   ).toThrow(/Invalid edits payload.*malformed gateway payload/);
 });
+
+
+it('repairs literal multiline source text inside JSON-stringified edit collections', () => {
+  const oldText = 'function oldVersion() {\n  return "before";\n}';
+  const newText = 'function newVersion() {\n  return "after";\n}';
+  // Simulate a gateway that serialized the object, then inserted raw source
+  // line breaks instead of preserving JSON's escaped \n sequences.
+  const malformedJsonText = JSON.stringify([{ oldText, newText }]).replace(/\\n/g, '\n');
+  const result = validateToolArguments('propose_file_edit', {
+    path: 'src/example.ts',
+    summary: 'Replace function',
+    edits: malformedJsonText,
+  });
+  expect(result).toMatchObject({ args: { edits: [{ oldText, newText }] } });
+});
+
+it('repairs literal tabs and carriage returns inside serialized edit source', () => {
+  const oldText = 'const value = 1;\r\n\treturn value;';
+  const newText = 'const value = 2;\r\n\treturn value;';
+  const malformedJsonText = `[{"oldText":"${oldText}","newText":"${newText}"}]`;
+  const result = validateToolArguments('propose_file_edit', {
+    path: 'src/example.ts',
+    edits: malformedJsonText,
+  });
+  expect(result).toMatchObject({ args: { edits: [{ oldText, newText }] } });
+});

@@ -117,6 +117,7 @@ File content creation and modification MUST use `propose_file_edit`. Use the ded
 ### Existing files
 
 -   ALWAYS use `edits: [{ oldText, newText }]`.
+-   `edits` MUST be a native JSON array of objects, not a string containing serialized JSON. Keep source newlines inside JSON strings correctly escaped by the tool-call serializer; never manually wrap the array in quotes. The extension can recover common raw-newline gateway corruption, but malformed or truncated payloads still cannot be reconstructed safely.
 -   Prefer focused anchors, but an exact full-file snapshot may be used for a deliberate rewrite when the complete oldText matches the current file exactly.
 -   Every `oldText` must identify exactly one current source location. Exact matching is preferred; the editor can also recover formatting-only whitespace differences when the source tokens are identical. It never guesses across changed identifiers, literals, comments, or operators.
 -   `read_file` returns the live VS Code editor buffer (including unsaved changes) whenever the file is already open; use that exact returned snapshot to construct `oldText`. For files not open in the editor, it returns a disk snapshot.

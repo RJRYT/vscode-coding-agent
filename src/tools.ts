@@ -161,7 +161,7 @@ export class ToolRegistry {
         function: {
           name: 'search_workspace',
           description:
-            'Search text in workspace files. Returns matching file paths, line numbers, and short matching lines.',
+            'Search text in workspace files using VS Code file discovery and bounded content reads. Searches up to 10,000 files and 100 MB per request, skips binary/sensitive/oversized files, and explicitly reports when a safety limit may make a no-match result incomplete. Returns matching file paths, line numbers, and short matching lines.',
           parameters: {
             type: 'object',
             properties: {
@@ -1235,12 +1235,17 @@ export class ToolRegistry {
     }
 
     const pageResults = results.slice(offset, offset + limit);
+    const fileLimitReached = files.length >= MAX_SEARCH_FILES;
+    const byteLimitReached = scannedBytes >= MAX_SEARCH_TOTAL_BYTES;
+    const scanMayBeIncomplete = fileLimitReached || byteLimitReached || skippedLargeFiles > 0;
     if (!pageResults.length) {
-      const note =
-        files.length >= MAX_SEARCH_FILES || scannedBytes >= MAX_SEARCH_TOTAL_BYTES
-          ? ` Search was bounded to ${scannedFiles} readable files / ${Math.round(scannedBytes / (1024 * 1024))} MB.`
-          : '';
-      return { content: `No matches found.${note}` };
+      const incompleteNote = scanMayBeIncomplete
+        ? ` Search was incomplete: scanned ${scannedFiles} readable files (${Math.round(scannedBytes / (1024 * 1024))} MB) and reached a safety limit. Increase the search scope or narrow the file glob; absence of a result is not conclusive.`
+        : '';
+      const skippedNote = skippedLargeFiles
+        ? ` ${skippedLargeFiles} files larger than the per-file or remaining byte budget were skipped.`
+        : '';
+      return { content: `No matches found in the scanned files.${incompleteNote}${skippedNote}` };
     }
 
     const notes: string[] = [];
@@ -1248,8 +1253,8 @@ export class ToolRegistry {
       notes.push(
         `Result page: ${offset + 1}-${offset + pageResults.length}; use offset for the next page.`
       );
-    if (files.length >= MAX_SEARCH_FILES) notes.push('File scan capped at 2,500 files.');
-    if (scannedBytes >= MAX_SEARCH_TOTAL_BYTES) notes.push('Read budget capped at 20 MB.');
+    if (fileLimitReached) notes.push(`File scan reached its ${MAX_SEARCH_FILES.toLocaleString()}-file safety limit; results may be incomplete.`);
+    if (byteLimitReached) notes.push(`Read budget reached ${Math.round(MAX_SEARCH_TOTAL_BYTES / (1024 * 1024))} MB; results may be incomplete.`);
     if (skippedLargeFiles) notes.push(`${skippedLargeFiles} large files skipped.`);
     return {
       content: notes.length

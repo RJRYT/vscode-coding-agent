@@ -4,9 +4,9 @@ import { describe, expect, it } from 'vitest';
 // extracted from ToolRegistry.searchWorkspace so its output contract can be
 // verified without the vscode API.
 const MAX_SEARCH_RESULT_LIMIT = 200;
-const MAX_SEARCH_FILES = 2500;
-const MAX_SEARCH_FILE_BYTES = 512 * 1024;
-const MAX_SEARCH_TOTAL_BYTES = 20 * 1024 * 1024;
+const MAX_SEARCH_FILES = 10_000;
+const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_SEARCH_TOTAL_BYTES = 100 * 1024 * 1024;
 
 type FakeFile = { path: string; bytes: Uint8Array; sensitive?: boolean };
 
@@ -57,8 +57,17 @@ function searchSync(
     }
   }
   const pageResults = results.slice(offset, offset + limit);
-  if (!pageResults.length) return { content: `No matches found.`, skippedLargeFiles };
+  const scanMayBeIncomplete = all.length >= MAX_SEARCH_FILES || scannedBytes >= MAX_SEARCH_TOTAL_BYTES;
+  if (!pageResults.length) {
+    return {
+      content: scanMayBeIncomplete
+        ? 'No matches found in the scanned files. Search was incomplete because a safety limit was reached.'
+        : 'No matches found in the scanned files.',
+      skippedLargeFiles,
+    };
+  }
   const notes: string[] = [];
+  if (scanMayBeIncomplete) notes.push('Search may be incomplete because a safety limit was reached.');
   if (results.length >= offset + limit)
     notes.push(
       `Result page: ${offset + 1}-${offset + pageResults.length}; use offset for the next page.`
@@ -113,10 +122,19 @@ describe('searchWorkspace semantics', () => {
     expect(out.content).toContain('docs/readme.md');
     expect(out.content).not.toContain('src/index.ts');
     const none = searchSync(files, 'nonexistent-token-xyz');
-    expect(none.content).toBe('No matches found.');
+    expect(none.content).toBe('No matches found in the scanned files.');
   });
 
   it('rejects an empty query', () => {
     expect(() => searchSync(files, '  ')).toThrow(/query is empty/i);
   });
+});
+
+
+it('does not present a bounded no-match scan as a conclusive workspace-wide result', () => {
+  const manyFiles = Array.from({ length: MAX_SEARCH_FILES }, (_, index) =>
+    mk(`src/file-${index}.ts`, 'const unrelated = true;')
+  );
+  const out = searchSync(manyFiles, 'target-that-is-not-present');
+  expect(out.content).toContain('Search was incomplete');
 });
