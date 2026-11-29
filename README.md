@@ -1,10 +1,10 @@
 # Nemotron Coding Agent for VS Code
 
-> **v0.3.0 UI update:** React-based navigation history, non-destructive chat refresh, background execution status, Lucide icons, reusable UI primitives, motion/skeleton states, and a Markdown formatting composer.
+> **v0.3.0 development update:** React-based navigation history, background execution status, reusable UI primitives, a WYSIWYG composer, and AI-generated Git commit messages. See [CHANGELOG.md](CHANGELOG.md) and [MIGRATION.md](MIGRATION.md).
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![VS Code](https://img.shields.io/badge/VS%20Code-1.95%2B-blue)](https://code.visualstudio.com/)
-[![Version](https://img.shields.io/badge/version-0.3.0-blue)](https://github.com/RJRYT/vscode-coding-agent/releases/tag/v0.3.0)
+[![Version](https://img.shields.io/badge/version-0.3.0-blue)](https://github.com/RJRYT/vscode-coding-agent/releases)
 
 A workspace-aware coding assistant for VS Code, powered by NVIDIA Nemotron through an OpenAI-compatible API. Ask questions about your project, search and inspect workspace files, and propose code changes from the editor. Proposed file edits include a diff for review, and Git mutations require approval by default.
 
@@ -20,6 +20,8 @@ A workspace-aware coding assistant for VS Code, powered by NVIDIA Nemotron throu
 - **Git manager** for repository status, diffs, history, branches, commits, remotes, stashes, tags, worktrees, and other common operations. Mutations require approval by default.
 - **Terminal commands** with an approval prompt by default. Commands run in the workspace with the current user's permissions.
 - **Chat history** saved in VS Code workspace state and available when you return to a conversation.
+- **WYSIWYG prompt composer** with rendered bold, italic, inline code, lists, and links rather than visible Markdown markers.
+- **AI Git commit messages** generated from staged changes or, when nothing is staged, tracked and untracked working-tree changes.
 - **Personalization** for persona, tone, expertise, response language, and code style.
 - **Auto mode** to skip per-operation approval prompts when explicitly enabled.
 

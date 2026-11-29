@@ -19,14 +19,53 @@ export class ChatStore {
   private getWorkspaceId(): string | undefined {
     const folders = vscode.workspace.workspaceFolders;
     if (!folders?.length) return undefined;
-    // Use the first workspace folder's URI as a stable identifier.
-    return folders[0].uri.toString();
+    // A sorted workspace-wide identity survives multi-root folder reordering.
+    return folders
+      .map((folder) => folder.uri.toString())
+      .sort()
+      .join('|');
   }
 
   private readChats(workspaceId: string): ChatData[] {
     const cached = this.cache.get(workspaceId);
     if (cached) return cached;
-    const loaded = this.context.workspaceState.get<ChatData[]>(this.getChatsKey(workspaceId), []);
+    const storageKey = this.getChatsKey(workspaceId);
+    const normalizeChats = (value: unknown): ChatData[] =>
+      Array.isArray(value)
+        ? value.filter(
+            (item): item is ChatData =>
+              !!item &&
+              typeof item === 'object' &&
+              typeof (item as ChatData).id === 'string' &&
+              Array.isArray((item as ChatData).messages)
+          )
+        : [];
+    const stored = this.context.workspaceState.get<unknown>(storageKey, undefined);
+    let loaded = normalizeChats(stored);
+
+    // Migrate older releases that keyed multi-root history to only the first
+    // folder. The sorted workspace identity remains stable if folder order changes.
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    const migrationKey = `${storageKey}.legacyMigrationV1`;
+    if (folders.length > 1 && !this.context.workspaceState.get<boolean>(migrationKey, false)) {
+      const merged = new Map<string, ChatData>(loaded.map((chat) => [chat.id, chat]));
+      for (const folder of folders) {
+        const legacy = this.context.workspaceState.get<unknown>(
+          `${STORAGE_KEY}.${folder.uri.toString()}`,
+          []
+        );
+        for (const chat of normalizeChats(legacy))
+          if (!merged.has(chat.id)) merged.set(chat.id, chat);
+      }
+      loaded = [...merged.values()].sort(
+        (a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0)
+      );
+      if (loaded.length) this.persistChats(workspaceId, loaded);
+      void Promise.resolve(this.context.workspaceState.update(migrationKey, true)).catch(
+        () => undefined
+      );
+    }
+
     this.cache.set(workspaceId, loaded);
     return loaded;
   }
@@ -67,7 +106,7 @@ export class ChatStore {
           .join(' ')
           .slice(0, 120),
       }))
-      .sort((a, b) => b.updatedAt - a.updatedAt);
+      .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
   }
 
   getChat(id: string): ChatData | undefined {

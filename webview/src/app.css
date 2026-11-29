@@ -2324,3 +2324,105 @@ body {
 .onboarding {
   animation: uiFadeUp var(--motion-normal) ease both;
 }
+
+/* Icon-button alignment: center the SVG box, not its text baseline. */
+.uiIconButton,
+.formatToolbar .uiIconButton {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  line-height: 1;
+  vertical-align: middle;
+}
+.uiIconButton > svg,
+.formatToolbar .uiIconButton > svg {
+  display: block;
+  flex: 0 0 auto;
+  margin: auto;
+}
+.headerLeading .uiIconButton,
+.appHeader .controls .uiIconButton {
+  align-self: center;
+}
+.formatToolbar {
+  align-items: center;
+}
+.modeButton.active[aria-pressed='true'] {
+  color: var(--vscode-button-secondaryForeground, var(--fg));
+  background: var(--vscode-button-secondaryBackground, var(--vscode-input-background));
+  border-color: var(--vscode-contrastBorder, var(--vscode-widget-border, var(--border)));
+  box-shadow: inset 0 0 0 1px var(--vscode-contrastBorder, transparent);
+  font-weight: 650;
+}
+.modeButton.active[aria-pressed='true'] svg {
+  color: currentColor;
+}
+.modeButton[aria-pressed='true'] {
+  opacity: 1;
+  filter: none;
+}
+[contenteditable='true'] {
+  outline: none;
+}
+.richEditor {
+  min-height: 64px;
+  max-height: 240px;
+  overflow: auto;
+  padding: 9px 10px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.richEditor:empty::before {
+  content: attr(data-placeholder);
+  color: var(--muted);
+  pointer-events: none;
+}
+.richEditor a {
+  color: var(--vscode-textLink-foreground, var(--accent));
+  text-decoration: underline;
+}
+.richEditor code {
+  font-family: var(--vscode-editor-font-family, monospace);
+  background: var(--vscode-textCodeBlock-background);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.richEditor ul,
+.richEditor ol {
+  padding-left: 22px;
+}
+.richEditor blockquote {
+  margin: 5px 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+  color: var(--muted);
+}
+
+/* Context picker and selection toolbar */
+.contextRow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 24px;
+}
+.contextPickerButton {
+  flex: 0 0 auto;
+}
+.editorSelectionMenu {
+  position: fixed;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px;
+  border: 1px solid var(--vscode-menu-border, var(--border));
+  border-radius: 8px;
+  background: var(--vscode-menu-background, var(--panel));
+  box-shadow: 0 6px 24px #0005;
+}
+.editorSelectionMenu .uiIconButton {
+  width: 28px;
+  height: 28px;
+}

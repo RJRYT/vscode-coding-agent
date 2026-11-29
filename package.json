@@ -28,7 +28,8 @@
   "activationEvents": [
     "onView:nemotronAgent.chatView",
     "onCommand:nemotronAgent.setApiKey",
-    "onCommand:nemotronAgent.newChat"
+    "onCommand:nemotronAgent.newChat",
+    "onCommand:nemotronAgent.generateCommitMessage"
   ],
   "contributes": {
     "viewsContainers": {
@@ -61,11 +62,26 @@
       },
       {
         "command": "nemotronAgent.newChat",
-        "title": "Nemotron Agent: New Chat"
+        "title": "Nemotron Agent: New Chat",
+        "shortTitle": "New chat",
+        "icon": {
+          "light": "media/light/add.svg",
+          "dark": "media/dark/add.svg"
+        }
       },
       {
         "command": "nemotronAgent.focus",
         "title": "Nemotron Agent: Focus Chat"
+      },
+      {
+        "command": "nemotronAgent.generateCommitMessage",
+        "title": "Nemotron Agent: Generate Git Commit Message",
+        "category": "Nemotron Agent",
+        "shortTitle": "Generate commit message",
+        "icon": {
+          "light": "media/light/git-commit.svg",
+          "dark": "media/dark/git-commit.svg"
+        }
       }
     ],
     "menus": {
@@ -74,6 +90,13 @@
           "command": "nemotronAgent.newChat",
           "when": "view == nemotronAgent.chatView",
           "group": "navigation"
+        }
+      ],
+      "scm/title": [
+        {
+          "command": "nemotronAgent.generateCommitMessage",
+          "when": "scmProvider == git",
+          "group": "navigation@8"
         }
       ]
     },

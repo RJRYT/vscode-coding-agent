@@ -25,9 +25,11 @@ export class AgentLoop {
   constructor(
     context: vscode.ExtensionContext,
     tools: ToolRegistry,
-    private readonly post: (message: unknown) => void
+    private readonly post: (message: unknown) => void,
+    store?: ChatStore
   ) {
-    this.chats = new ChatManager(new ChatStore(context));
+    // Share the view's ChatStore so list and agent operations use one live cache.
+    this.chats = new ChatManager(store ?? new ChatStore(context));
     this.tools = tools;
     this.dispatcher = new ToolDispatcher(tools);
   }

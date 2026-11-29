@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { NemotronAgentView } from './view';
 import { API_KEY_SECRET } from './config';
+import { generateGitCommitMessage } from './commitMessage';
 
 export function activate(context: vscode.ExtensionContext): void {
   const provider = new NemotronAgentView(context);
@@ -39,6 +40,16 @@ export function activate(context: vscode.ExtensionContext): void {
     vscode.commands.registerCommand('nemotronAgent.focus', () =>
       vscode.commands.executeCommand('workbench.view.extension.nemotronAgent')
     )
+  );
+  context.subscriptions.push(
+    vscode.commands.registerCommand('nemotronAgent.generateCommitMessage', async () => {
+      try {
+        await generateGitCommitMessage(context);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        void vscode.window.showErrorMessage(`Nemotron Agent: ${message}`);
+      }
+    })
   );
 }
 

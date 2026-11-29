@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import * as vscode from 'vscode';
 vi.mock('vscode', () => ({
   workspace: { workspaceFolders: [{ uri: { toString: () => 'file:///workspace' } }] },
 }));
@@ -46,5 +47,37 @@ describe('ChatStore persistence', () => {
     store.addMemoryFact('chat-2', 'Use TypeScript');
     await store.flush();
     expect(store.getMemory('chat-2')?.facts).toEqual(['Use TypeScript']);
+  });
+});
+
+describe('ChatStore workspace history migration', () => {
+  it('merges legacy per-root histories when a multi-root workspace is opened', async () => {
+    const original = vscode.workspace.workspaceFolders;
+    Object.defineProperty(vscode.workspace, 'workspaceFolders', {
+      configurable: true,
+      value: [
+        { uri: { toString: () => 'file:///workspace-a' } },
+        { uri: { toString: () => 'file:///workspace-b' } },
+      ],
+    });
+    try {
+      const { store, values } = createStore();
+      values.set('nemotronAgent.chats.file:///workspace-a', [
+        { id: 'a', title: 'Root A chat', createdAt: 1, updatedAt: 1, messages: [] },
+      ]);
+      values.set('nemotronAgent.chats.file:///workspace-b', [
+        { id: 'b', title: 'Root B chat', createdAt: 1, updatedAt: 2, messages: [] },
+      ]);
+      expect(store.listChats().map((chat) => chat.id)).toEqual(['b', 'a']);
+      await store.flush();
+      expect(
+        [...values.keys()].some((key) => key.includes('file:///workspace-a|file:///workspace-b'))
+      ).toBe(true);
+    } finally {
+      Object.defineProperty(vscode.workspace, 'workspaceFolders', {
+        configurable: true,
+        value: original,
+      });
+    }
   });
 });

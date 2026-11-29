@@ -45,7 +45,12 @@ export class NemotronAgentView implements vscode.WebviewViewProvider {
       this.logger,
       () => getNemotronAgentConfig().autoMode
     );
-    this.agent = new AgentLoop(this.context, this.tools, (message) => this.post(message));
+    this.agent = new AgentLoop(
+      this.context,
+      this.tools,
+      (message) => this.post(message),
+      this.store
+    );
 
     // Attach the message listener before setting HTML so the initial `ready`
     // message cannot race the extension-host listener during webview startup.
@@ -82,6 +87,7 @@ export class NemotronAgentView implements vscode.WebviewViewProvider {
         break;
       }
       case 'ready': {
+        await this.store?.flush();
         const apiKey = await this.context.secrets.get(API_KEY_SECRET);
         const config = getNemotronAgentConfig();
         const chats = this.store ? this.store.listChats() : [];
@@ -272,6 +278,7 @@ export class NemotronAgentView implements vscode.WebviewViewProvider {
         break;
       }
       case 'refreshChats': {
+        await this.store?.flush();
         this.post({ type: 'chatsUpdated', chats: this.store ? this.store.listChats() : [] });
         break;
       }

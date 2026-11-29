@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useAgent } from '../../context/AgentContext';
 import { Icon } from '../shared/Icon';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
@@ -8,6 +8,9 @@ import { Button } from '../ui/Button';
 
 export function ChatListView() {
   const { state, post, navigate, setToast } = useAgent();
+  useEffect(() => {
+    post({ type: 'refreshChats' });
+  }, [post]);
   const [query, setQuery] = useState('');
   const [renameId, setRenameId] = useState<string | null>(null);
   const [renameTitle, setRenameTitle] = useState('');

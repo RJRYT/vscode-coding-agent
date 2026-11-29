@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ClipboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
 import { useAgent } from '../../context/AgentContext';
 import { Icon } from '../shared/Icon';
 import { ConfirmDialog } from '../shared/ConfirmDialog';
@@ -10,6 +18,80 @@ const builtInSources = [
   { id: 'selectedCode', label: '@SelectedCode' },
   { id: 'problems', label: '@Problems' },
 ];
+
+function escapeHtml(value: string): string {
+  return value.replace(
+    /[&<>"']/g,
+    (char) =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char] || char
+  );
+}
+
+function markdownToHtml(value: string): string {
+  return value
+    .split('\n')
+    .map((line) => {
+      let html = escapeHtml(line);
+      html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+      html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      html = html.replace(/(^|[^*])\*([^*]+)\*/g, '$1<em>$2</em>');
+      html = html.replace(
+        /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g,
+        (_match, label: string, rawUrl: string) => {
+          try {
+            const url = new URL(rawUrl);
+            if (url.protocol !== 'https:' && url.protocol !== 'http:') return label;
+            return `<a href="${escapeHtml(url.toString())}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+          } catch {
+            return label;
+          }
+        }
+      );
+      return html || '<br>';
+    })
+    .join('<br>');
+}
+
+function nodeToMarkdown(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent || '';
+  if (!(node instanceof HTMLElement)) return '';
+  const children = Array.from(node.childNodes).map(nodeToMarkdown).join('');
+  switch (node.tagName) {
+    case 'BR':
+      return '\n';
+    case 'B':
+    case 'STRONG':
+      return `**${children}**`;
+    case 'I':
+    case 'EM':
+      return `*${children}*`;
+    case 'CODE':
+      return `\`${children}\``;
+    case 'A': {
+      const href = node.getAttribute('href') || '';
+      return /^https?:\/\//i.test(href) ? `[${children}](${href})` : children;
+    }
+    case 'LI':
+      return `- ${children.trim()}\n`;
+    case 'P':
+    case 'DIV':
+      return `${children}\n`;
+    case 'UL':
+    case 'OL':
+      return children;
+    default:
+      return children;
+  }
+}
+
+function editorMarkdown(element: HTMLElement): string {
+  return Array.from(element.childNodes)
+    .map(nodeToMarkdown)
+    .join('')
+    .replace(/\n{3,}/g, '\n\n')
+    .replace(/\n$/, '');
+}
+
 export function Composer() {
   const {
     state,
@@ -23,7 +105,10 @@ export function Composer() {
   const [value, setValue] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmAuto, setConfirmAuto] = useState(false);
-  const textarea = useRef<HTMLTextAreaElement>(null);
+  const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number; range: Range } | null>(
+    null
+  );
+  const editor = useRef<HTMLDivElement>(null);
   const contextKinds = useMemo(
     () => [
       ...builtInSources,
@@ -34,23 +119,30 @@ export function Composer() {
     [state.contextSources]
   );
   const selected = contextKinds.filter((source) => state.selectedContexts.includes(source.id));
+
   useEffect(() => {
     const restore = (event: Event) => {
       const text = (event as CustomEvent<string>).detail;
       setValue(text);
+      if (editor.current) editor.current.innerHTML = markdownToHtml(text);
       requestAnimationFrame(() => {
-        textarea.current?.focus();
-        textarea.current?.setSelectionRange(text.length, text.length);
+        editor.current?.focus();
+        placeCaretAtEnd(editor.current);
       });
     };
     window.addEventListener('nemotron:restorePrompt', restore);
     return () => window.removeEventListener('nemotron:restorePrompt', restore);
   }, []);
+
   useEffect(() => {
     post({ type: 'previewContext', contextOptions: contextOptions() });
   }, [state.selectedContexts, contextOptions, post]);
+
+  const syncValue = () => {
+    if (editor.current) setValue(editorMarkdown(editor.current));
+  };
   const send = () => {
-    const text = value.trim();
+    const text = editor.current ? editorMarkdown(editor.current).trim() : value.trim();
     if (!text || state.busy) return;
     const options = contextOptions();
     rememberPrompt(text, options);
@@ -61,41 +153,25 @@ export function Composer() {
       status: 'Request sent · preparing workspace context…',
     });
     setValue('');
+    if (editor.current) editor.current.innerHTML = '';
     setMenuOpen(false);
     post({ type: 'send', text, contextOptions: options });
   };
-  const format = (before: string, after = before) => {
-    const el = textarea.current;
-    if (!el) return;
-    const start = el.selectionStart,
-      end = el.selectionEnd;
-    const selectedText = value.slice(start, end);
-    const replacement = `${before}${selectedText || 'text'}${after}`;
-    const next = value.slice(0, start) + replacement + value.slice(end);
-    setValue(next);
-    requestAnimationFrame(() => {
-      el.focus();
-      const a = start + before.length,
-        b = a + (selectedText || 'text').length;
-      el.setSelectionRange(a, b);
-    });
-  };
+
   const addContext = (kind: string) => {
     toggleContext(kind);
     const tag = `@${kind.replace(/([A-Z])/g, ' $1').replace(/\s+/g, '')} `;
-    const el = textarea.current;
-    if (el) {
-      const start = el.selectionStart ?? value.length,
-        end = el.selectionEnd ?? value.length;
-      setValue(value.slice(0, start) + tag + value.slice(end));
-      requestAnimationFrame(() => {
-        el.focus();
-        el.setSelectionRange(start + tag.length, start + tag.length);
-      });
-    }
+    editor.current?.focus();
+    document.execCommand('insertText', false, tag);
+    syncValue();
     setMenuOpen(false);
   };
-  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'Escape' && selectionMenu) {
+      setSelectionMenu(null);
+      return;
+    }
     if (event.key === 'Escape') {
       if (state.busy) post({ type: 'stop' });
       else setMenuOpen(false);
@@ -105,6 +181,44 @@ export function Composer() {
       send();
     }
   };
+
+  const onPaste = (event: ClipboardEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    const text = event.clipboardData.getData('text/plain');
+    document.execCommand('insertText', false, text);
+    syncValue();
+  };
+
+  const onEditorContextMenu = (event: ReactMouseEvent<HTMLDivElement>) => {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || !editor.current?.contains(selection.anchorNode))
+      return;
+    event.preventDefault();
+    setSelectionMenu({
+      x: event.clientX,
+      y: event.clientY,
+      range: selection.getRangeAt(0).cloneRange(),
+    });
+  };
+
+  const applySelectionFormat = (command: 'bold' | 'italic' | 'insertCode' | 'createLink') => {
+    const target = editor.current;
+    if (!target || !selectionMenu) return;
+    target.focus();
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(selectionMenu.range);
+    if (command === 'insertCode') {
+      const selectedText = selection?.toString() || '';
+      document.execCommand('insertHTML', false, `<code>${escapeHtml(selectedText)}</code>`);
+    } else if (command === 'createLink') {
+      const url = window.prompt('Enter link URL (https://…)');
+      if (url && /^https?:\/\//i.test(url)) document.execCommand(command, false, url);
+    } else document.execCommand(command, false);
+    setSelectionMenu(null);
+    syncValue();
+  };
+
   return (
     <div className="composer richComposer flex shrink-0 flex-col gap-2">
       {menuOpen && (
@@ -122,6 +236,15 @@ export function Composer() {
         </div>
       )}
       <div className="contextRow">
+        <IconButton
+          className="contextPickerButton"
+          label="Add context"
+          title="Add workspace context"
+          aria-expanded={menuOpen}
+          onClick={() => setMenuOpen((open) => !open)}
+        >
+          <Icon name="plus" size={14} />
+        </IconButton>
         <div className="contextPills">
           {selected.map((source) => (
             <span className="contextPill" key={source.id}>
@@ -146,44 +269,44 @@ export function Composer() {
         </div>
       )}
       <div className="richInputShell">
-        <div className="formatToolbar" aria-label="Formatting toolbar">
-          <IconButton label="Bold" title="Bold" onClick={() => format('**')}>
-            <Icon name="bold" />
-          </IconButton>
-          <IconButton label="Italic" title="Italic" onClick={() => format('_')}>
-            <Icon name="italic" />
-          </IconButton>
-          <IconButton label="Inline code" title="Inline code" onClick={() => format('`')}>
-            <Icon name="code" />
-          </IconButton>
-          <IconButton label="Bulleted list" title="Bulleted list" onClick={() => format('- ', '')}>
-            <Icon name="list" />
-          </IconButton>
-          <IconButton
-            label="Insert link"
-            title="Insert link"
-            onClick={() => format('[', '](https://)')}
-          >
-            <Icon name="link" />
-          </IconButton>
-          <span className="formatHint">Markdown supported</span>
-        </div>
         <div className="textareaWrap">
-          <textarea
-            ref={textarea}
+          <div
+            ref={editor}
             id="prompt"
-            value={value}
-            onChange={(event) => {
-              setValue(event.target.value);
-              const cursor = event.target.selectionStart;
-              setMenuOpen(event.target.value.slice(Math.max(0, cursor - 1), cursor) === '@');
-            }}
-            onKeyDown={onKeyDown}
-            placeholder="Ask Nemotron to work on your code…"
+            className="richEditor"
+            contentEditable={!state.busy}
+            role="textbox"
+            aria-multiline="true"
             aria-label="Message Nemotron"
-            rows={3}
+            data-placeholder="Ask Nemotron to work on your code…"
+            onInput={syncValue}
+            onKeyDown={onKeyDown}
+            onPaste={onPaste}
+            onContextMenu={onEditorContextMenu}
           />
         </div>
+        {selectionMenu && (
+          <div
+            className="editorSelectionMenu"
+            style={{ left: selectionMenu.x, top: selectionMenu.y }}
+            role="toolbar"
+            aria-label="Format selected text"
+            onMouseDown={(event) => event.preventDefault()}
+          >
+            <IconButton label="Bold" onClick={() => applySelectionFormat('bold')}>
+              <Icon name="bold" size={14} />
+            </IconButton>
+            <IconButton label="Italic" onClick={() => applySelectionFormat('italic')}>
+              <Icon name="italic" size={14} />
+            </IconButton>
+            <IconButton label="Inline code" onClick={() => applySelectionFormat('insertCode')}>
+              <Icon name="code" size={14} />
+            </IconButton>
+            <IconButton label="Insert link" onClick={() => applySelectionFormat('createLink')}>
+              <Icon name="link" size={14} />
+            </IconButton>
+          </div>
+        )}
         <div className="composerInputFoot">
           <div
             className={`status ${state.busy ? 'working' : ''}`}
@@ -264,4 +387,14 @@ export function Composer() {
       )}
     </div>
   );
+}
+
+function placeCaretAtEnd(element: HTMLElement | null): void {
+  if (!element) return;
+  const range = document.createRange();
+  range.selectNodeContents(element);
+  range.collapse(false);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
 }
