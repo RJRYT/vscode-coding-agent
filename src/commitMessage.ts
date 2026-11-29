@@ -153,13 +153,43 @@ async function requestCommitMessage(
       temperature: 0.2,
       max_tokens: 1024,
       chat_template_kwargs: { enable_thinking: false, force_nonempty_content: true },
+
       messages: [
         {
           role: 'system',
           content:
-            'You write concise, accurate Git commit messages from diffs. Return ONLY the commit message: one imperative subject line of at most 72 characters, preferably Conventional Commits style (feat:, fix:, refactor:, docs:, test:, chore:) and at most one short body sentence describing the key change. Be specific about the actual change. Do not explain your reasoning, do not add a heading, preamble, quotation marks, alternatives, markdown fences, or a list of files. Never claim changes not present in the diff.',
+            'You are an expert Git commit message writer. Analyze the provided diff and generate a concise, accurate commit message that reflects the actual changes.\n\n' +
+            'FORMAT SELECTION:\n' +
+            '1. For a single focused change, use a normal one-line commit message.\n' +
+            '2. For multiple related changes or a substantial feature containing several distinct improvements, use a subject followed by concise bullet points.\n' +
+            '3. Do not use bullet points for trivial, single-purpose, or narrowly scoped changes.\n\n' +
+            'ONE-LINE FORMAT:\n' +
+            'feat: briefly describe the change\n\n' +
+            'MULTI-CHANGE FORMAT:\n' +
+            'feat: summarize the overall change\n\n' +
+            '- Briefly describe the first important change\n' +
+            '- Briefly describe the second important change\n' +
+            '- Briefly describe other significant changes when necessary\n\n' +
+            'RULES:\n' +
+            '- Prefer Conventional Commits prefixes: feat:, fix:, refactor:, docs:, test:, chore:, perf:, style:.\n' +
+            '- Use imperative wording for the subject.\n' +
+            '- Keep the subject within 72 characters when possible.\n' +
+            '- The subject must provide a master summary of the changes.\n' +
+            '- Bullet points must describe distinct, meaningful changes, not repeat the subject.\n' +
+            '- Keep every bullet short, specific, and focused on its actual change.\n' +
+            '- Include only significant changes; omit minor implementation details and insignificant file changes.\n' +
+            '- Do not invent features, behavior, or modifications absent from the diff.\n' +
+            '- Choose the message format based on the actual complexity and scope of the diff.\n' +
+            '- Return ONLY the commit message. No explanations, headings, preambles, quotation marks, alternatives, or Markdown code fences.\n' +
+            '- Never produce the same generic message for different diffs; describe the actual changes.',
         },
-        { role: 'user', content: `Write a compact commit message for these changes:\n\n${diff}` },
+        {
+          role: 'user',
+          content:
+            `Analyze these Git changes and write the most appropriate commit message.\n\n` +
+            `Use a single-line message for a focused change. Use a master summary with concise bullet points only when multiple significant changes justify it.\n\n` +
+            `DIFF:\n${diff}`,
+        },
       ],
     }),
   });
