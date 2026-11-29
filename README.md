@@ -1,6 +1,6 @@
 # Nemotron Coding Agent for VS Code
 
-> **v0.3.0 development update:** React-based navigation history, background execution status, reusable UI primitives, a WYSIWYG composer, and AI-generated Git commit messages. See [CHANGELOG.md](CHANGELOG.md) and [MIGRATION.md](MIGRATION.md).
+> **v0.3.0 development update:** React-based navigation history, background execution status, reusable UI primitives, a WYSIWYG composer, and AI-generated Git commit messages.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![VS Code](https://img.shields.io/badge/VS%20Code-1.95%2B-blue)](https://code.visualstudio.com/)
