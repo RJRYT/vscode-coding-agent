@@ -322,7 +322,6 @@ it('reports malformed edits with a useful payload preview when no fallback exist
   ).toThrow(/Invalid edits payload.*malformed gateway payload/);
 });
 
-
 it('repairs literal multiline source text inside JSON-stringified edit collections', () => {
   const oldText = 'function oldVersion() {\n  return "before";\n}';
   const newText = 'function newVersion() {\n  return "after";\n}';

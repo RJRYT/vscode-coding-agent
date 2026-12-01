@@ -3,6 +3,7 @@ import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useAgent } from '../../context/AgentContext';
 import { Button } from '../ui/Button';
+import { writeClipboardText } from '../../utils/clipboard';
 
 export function MarkdownContent({ content }: { content: string }) {
   const { setToast } = useAgent();
@@ -33,12 +34,13 @@ export function MarkdownContent({ content }: { content: string }) {
                   aria-label="Copy code"
                   title="Copy code"
                   onClick={async () => {
-                    try {
-                      await navigator.clipboard.writeText(code);
-                      setToast('Code copied.', 'success');
-                    } catch {
-                      setToast('Unable to access the clipboard.', 'error');
-                    }
+                    const copied = await writeClipboardText(code);
+                    setToast(
+                      copied
+                        ? 'Code copied.'
+                        : 'Unable to copy code. Check webview clipboard permissions.',
+                      copied ? 'success' : 'error'
+                    );
                   }}
                 >
                   Copy

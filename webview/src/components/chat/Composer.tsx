@@ -185,7 +185,26 @@ export function Composer() {
   const onPaste = (event: ClipboardEvent<HTMLDivElement>) => {
     event.preventDefault();
     const text = event.clipboardData.getData('text/plain');
-    document.execCommand('insertText', false, text);
+    const target = editor.current;
+    if (!target) return;
+
+    target.focus();
+    // execCommand preserves the native contentEditable undo stack in Chromium.
+    const inserted = document.execCommand('insertText', false, text);
+    if (!inserted) {
+      // Fallback for webview builds where insertText is unavailable.
+      const selection = window.getSelection();
+      if (selection && selection.rangeCount > 0 && target.contains(selection.anchorNode)) {
+        const range = selection.getRangeAt(0);
+        range.deleteContents();
+        const textNode = document.createTextNode(text);
+        range.insertNode(textNode);
+        range.setStartAfter(textNode);
+        range.collapse(true);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+    }
     syncValue();
   };
 

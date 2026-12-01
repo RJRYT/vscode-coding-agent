@@ -1253,8 +1253,14 @@ export class ToolRegistry {
       notes.push(
         `Result page: ${offset + 1}-${offset + pageResults.length}; use offset for the next page.`
       );
-    if (fileLimitReached) notes.push(`File scan reached its ${MAX_SEARCH_FILES.toLocaleString()}-file safety limit; results may be incomplete.`);
-    if (byteLimitReached) notes.push(`Read budget reached ${Math.round(MAX_SEARCH_TOTAL_BYTES / (1024 * 1024))} MB; results may be incomplete.`);
+    if (fileLimitReached)
+      notes.push(
+        `File scan reached its ${MAX_SEARCH_FILES.toLocaleString()}-file safety limit; results may be incomplete.`
+      );
+    if (byteLimitReached)
+      notes.push(
+        `Read budget reached ${Math.round(MAX_SEARCH_TOTAL_BYTES / (1024 * 1024))} MB; results may be incomplete.`
+      );
     if (skippedLargeFiles) notes.push(`${skippedLargeFiles} large files skipped.`);
     return {
       content: notes.length

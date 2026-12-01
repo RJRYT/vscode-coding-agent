@@ -6,6 +6,7 @@ import { ToolActivity } from './ToolActivity';
 import { ApprovalCard } from './ApprovalCard';
 import { Icon } from '../shared/Icon';
 import { IconButton } from '../ui/IconButton';
+import { writeClipboardText } from '../../utils/clipboard';
 
 export function MessageItem({
   item,
@@ -14,14 +15,15 @@ export function MessageItem({
   item: TimelineItem;
   latestAssistantId?: string;
 }) {
-  const { state, post, dispatchMessage, navigate, rememberPrompt, appendUser } = useAgent();
+  const { state, post, dispatchMessage, navigate, rememberPrompt, appendUser, setToast } =
+    useAgent();
   const [reasoningOpen, setReasoningOpen] = useState(false);
   const copy = async (text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      /* clipboard may be unavailable in restricted webviews */
-    }
+    const copied = await writeClipboardText(text);
+    setToast(
+      copied ? 'Copied to clipboard.' : 'Unable to copy. Check webview clipboard permissions.',
+      copied ? 'success' : 'error'
+    );
   };
   if (item.kind === 'user')
     return (

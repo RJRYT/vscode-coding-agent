@@ -2426,3 +2426,40 @@ body {
   width: 28px;
   height: 28px;
 }
+
+/* ---- Native text selection and clipboard support ---- */
+/*
+ * VS Code webviews can inherit restrictive selection behavior from host styles.
+ * Explicitly opt chat content and the rich composer back into normal selection.
+ * Keep controls and decorative UI unaffected.
+ */
+#feed,
+#feed .message,
+#feed .message .content,
+#feed .message .content *,
+#feed .markdown-body,
+#feed .markdown-body *,
+#feed .codeWrap pre,
+#feed .expandable pre,
+.richEditor,
+.richEditor * {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: default;
+}
+
+#feed .message .content,
+#feed .markdown-body,
+#feed .codeWrap pre,
+#feed .expandable pre,
+.richEditor {
+  cursor: text;
+}
+
+#feed .message .msgCopyRow,
+#feed .message .msgCopyRow *,
+.richInputShell .composerInputFoot,
+.richInputShell .composerInputFoot * {
+  -webkit-user-select: none;
+  user-select: none;
+}

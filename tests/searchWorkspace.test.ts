@@ -57,7 +57,8 @@ function searchSync(
     }
   }
   const pageResults = results.slice(offset, offset + limit);
-  const scanMayBeIncomplete = all.length >= MAX_SEARCH_FILES || scannedBytes >= MAX_SEARCH_TOTAL_BYTES;
+  const scanMayBeIncomplete =
+    all.length >= MAX_SEARCH_FILES || scannedBytes >= MAX_SEARCH_TOTAL_BYTES;
   if (!pageResults.length) {
     return {
       content: scanMayBeIncomplete
@@ -67,7 +68,8 @@ function searchSync(
     };
   }
   const notes: string[] = [];
-  if (scanMayBeIncomplete) notes.push('Search may be incomplete because a safety limit was reached.');
+  if (scanMayBeIncomplete)
+    notes.push('Search may be incomplete because a safety limit was reached.');
   if (results.length >= offset + limit)
     notes.push(
       `Result page: ${offset + 1}-${offset + pageResults.length}; use offset for the next page.`
@@ -129,7 +131,6 @@ describe('searchWorkspace semantics', () => {
     expect(() => searchSync(files, '  ')).toThrow(/query is empty/i);
   });
 });
-
 
 it('does not present a bounded no-match scan as a conclusive workspace-wide result', () => {
   const manyFiles = Array.from({ length: MAX_SEARCH_FILES }, (_, index) =>
