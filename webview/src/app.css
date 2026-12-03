@@ -2463,3 +2463,29 @@ body {
   -webkit-user-select: none;
   user-select: none;
 }
+
+/* Ensure assistant and user message content is selectable and copyable via Ctrl+C */
+#feed .message,
+#feed .message .content,
+#feed .message .content *,
+#feed .markdown-body,
+#feed .markdown-body *,
+#feed .codeWrap pre,
+#feed .codeWrap pre *,
+#feed .expandable pre,
+#feed .expandable pre * {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+  -webkit-touch-callout: default;
+  cursor: text;
+}
+
+/* Prefer text selection over VS Code host default
+   for all chat bubbles regardless of specificity wars */
+#feed .message.assistant,
+#feed .message.assistant *,
+#feed .message.user,
+#feed .message.user * {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}

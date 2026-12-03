@@ -9,20 +9,61 @@ export class ToolDispatcher {
     const call = validateToolArguments(name, rawArgs);
     switch (call.name) {
       case 'list_workspace_files':
-        return this.registry.listFiles(call.args.glob, call.args.limit, call.args.offset);
-      case 'read_file':
-        return this.registry.readFile(call.args.path, call.args.limit, call.args.offset);
+        return call.args.depth !== undefined
+          ? this.registry.listFiles(
+              call.args.glob,
+              call.args.limit,
+              call.args.offset,
+              call.args.depth
+            )
+          : this.registry.listFiles(call.args.glob, call.args.limit, call.args.offset);
+      case 'read_file': {
+        const hasExtra =
+          call.args.startLine !== undefined ||
+          call.args.endLine !== undefined ||
+          call.args.lineNumbers !== undefined;
+        return hasExtra
+          ? this.registry.readFile(call.args.path, call.args.limit, call.args.offset, {
+              startLine: call.args.startLine,
+              endLine: call.args.endLine,
+              lineNumbers: call.args.lineNumbers,
+            })
+          : this.registry.readFile(call.args.path, call.args.limit, call.args.offset);
+      }
+      case 'read_files':
+        return this.registry.readFiles(call.args.paths);
       case 'get_active_editor_context':
         return call.args.path
           ? this.registry.readFile(call.args.path)
           : this.registry.getActiveEditorContext();
-      case 'search_workspace':
-        return this.registry.searchWorkspace(
-          call.args.query,
-          call.args.glob,
-          call.args.limit,
-          call.args.offset
-        );
+      case 'search_workspace': {
+        const hasOptions =
+          call.args.isRegex !== undefined ||
+          call.args.caseSensitive !== undefined ||
+          call.args.wholeWord !== undefined ||
+          call.args.contextLines !== undefined ||
+          call.args.filesOnly !== undefined;
+        return hasOptions
+          ? this.registry.searchWorkspace(
+              call.args.query,
+              call.args.glob,
+              call.args.limit,
+              call.args.offset,
+              {
+                isRegex: call.args.isRegex,
+                caseSensitive: call.args.caseSensitive,
+                wholeWord: call.args.wholeWord,
+                contextLines: call.args.contextLines,
+                filesOnly: call.args.filesOnly,
+              }
+            )
+          : this.registry.searchWorkspace(
+              call.args.query,
+              call.args.glob,
+              call.args.limit,
+              call.args.offset
+            );
+      }
       case 'propose_file_edit':
         return this.registry.proposeFileEdit(
           call.args.path,
@@ -37,6 +78,14 @@ export class ToolDispatcher {
         return this.registry.deleteFile(call.args.path, call.args.summary, signal);
       case 'delete_folder':
         return this.registry.deleteFolder(call.args.path, call.args.summary, signal);
+      case 'move_path':
+        return this.registry.movePath(
+          call.args.sourcePath,
+          call.args.destinationPath,
+          call.args.summary,
+          call.args.overwrite,
+          signal
+        );
       case 'git_manager':
         return this.registry.gitManager(call.args, signal);
       case 'run_terminal_command':

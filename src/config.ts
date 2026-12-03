@@ -9,15 +9,17 @@ export const REASONING_DEFAULT = true;
 export const MAX_TOOL_ROUNDS_DEFAULT = 100;
 
 export const EXCLUDES =
-  '**/{node_modules,.git,dist,build,out,.next,coverage,vendor}/**,**/.env*,**/*.{pem,key,p12,pfx}';
+  '{**/{node_modules,.git,dist,build,out,.next,coverage,vendor}/**,**/.env*,**/.env.*,**/*.{pem,key,p12,pfx,p8,ppk,jks,keystore},**/{.ssh,.aws,.gnupg,.kube}/**,**/{id_rsa,id_ed25519,id_ecdsa,id_dsa,.npmrc,.netrc,.pypirc,.git-credentials,secrets.json,.secrets,credentials,credentials.json}}';
 
 export const MAX_FILE_READ_BYTES = 50 * 1024 * 1024;
+export const MAX_READ_OUTPUT_CHARS = 120_000;
+export const MAX_READ_LINE_LIMIT = 2_000;
 export const MAX_FILE_EDIT_BYTES = 50 * 1024 * 1024;
 export const MAX_FILE_REPLACE_BYTES = 50 * 1024 * 1024;
 export const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_SEARCH_TOTAL_BYTES = 100 * 1024 * 1024;
 export const MAX_SEARCH_FILES = 10_000;
-export const MAX_SEARCH_RESULT_LIMIT = 60;
+export const MAX_SEARCH_RESULT_LIMIT = 200;
 export const COMMAND_TIMEOUT_MS = 0; // No automatic timeout; the user can stop the active request.
 export const COMMAND_MAX_BUFFER = 10 * 1024 * 1024;
 export const APPROVAL_TIMEOUT_MS = 5 * 60_000;

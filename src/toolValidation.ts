@@ -8,12 +8,14 @@ import {
 export type ToolName =
   | 'list_workspace_files'
   | 'read_file'
+  | 'read_files'
   | 'get_active_editor_context'
   | 'search_workspace'
   | 'propose_file_edit'
   | 'create_folder'
   | 'delete_file'
   | 'delete_folder'
+  | 'move_path'
   | 'git_manager'
   | 'run_terminal_command';
 
@@ -149,12 +151,26 @@ function optionalLimit(args: ToolArguments, key: string, max: number): number | 
     throw new Error(`Argument ${key} must be an integer between 1 and ${max}.`);
   return Number(value);
 }
-function optionalOffset(args: ToolArguments, key: string): number | undefined {
+function optionalBoundedInt(
+  args: ToolArguments,
+  key: string,
+  min: number,
+  max: number
+): number | undefined {
   const value = args[key];
   if (value === undefined || value === null) return undefined;
-  if (!Number.isInteger(value) || Number(value) < 0 || Number(value) > 100_000)
-    throw new Error(`Argument ${key} must be an integer between 0 and 100000.`);
+  if (!Number.isInteger(value) || Number(value) < min || Number(value) > max)
+    throw new Error(`Argument ${key} must be an integer between ${min} and ${max}.`);
   return Number(value);
+}
+function optionalBoolean(args: ToolArguments, key: string): boolean | undefined {
+  const value = args[key];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'boolean') throw new Error(`Argument ${key} must be a boolean.`);
+  return value;
+}
+function optionalOffset(args: ToolArguments, key: string): number | undefined {
+  return optionalBoundedInt(args, key, 0, 100_000);
 }
 function assertKeys(args: ToolArguments, allowed: string[]): void {
   // Compatible OpenAI gateways sometimes attach generic metadata or pagination
@@ -268,6 +284,11 @@ function unescapeStructuralJsonQuotes(input: string): string {
 
   for (let index = 0; index < input.length; index++) {
     const char = input[index];
+    if (inString && escaped) {
+      output += char;
+      escaped = false;
+      continue;
+    }
     if (char === '\\' && input[index + 1] === '"') {
       const next = input[index + 2];
       const isStructuralClosingQuote =
@@ -288,8 +309,7 @@ function unescapeStructuralJsonQuotes(input: string): string {
 
     output += char;
     if (inString) {
-      if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
+      if (char === '\\') escaped = true;
       else if (char === '"') inString = false;
     } else if (char === '"') {
       inString = true;
@@ -343,11 +363,16 @@ function parseEditCollection(value: unknown, args: ToolArguments): unknown {
 
 function optionalGlob(args: ToolArguments): string | undefined {
   const explicit = firstString(args, ['glob'], 500);
-  if (explicit !== undefined) return explicit;
+  if (explicit !== undefined) {
+    const normalized = explicit.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    if (!normalized || normalized === '.') return '**/*';
+    return /[*?{}[\]]/.test(normalized) ? normalized : `{${normalized},${normalized}/**/*}`;
+  }
   const folder = firstString(args, ['path'], 500);
   if (folder === undefined) return undefined;
-  const normalized = folder.replace(/[/]+$/, '');
-  return /[*?{}[\]]/.test(normalized) ? normalized : `${normalized}/**/*`;
+  const normalized = folder.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  if (!normalized || normalized === '.') return '**/*';
+  return /[*?{}[\]]/.test(normalized) ? normalized : `{${normalized},${normalized}/**/*}`;
 }
 
 function validateRelativePath(value: unknown, label = 'path'): string {
@@ -358,12 +383,36 @@ function validateRelativePath(value: unknown, label = 'path'): string {
 }
 
 export type ValidatedToolCall =
-  | { name: 'list_workspace_files'; args: { glob?: string; limit?: number; offset?: number } }
-  | { name: 'read_file'; args: { path: string; limit?: number; offset?: number } }
+  | {
+      name: 'list_workspace_files';
+      args: { glob?: string; limit?: number; offset?: number; depth?: number };
+    }
+  | {
+      name: 'read_file';
+      args: {
+        path: string;
+        limit?: number;
+        offset?: number;
+        startLine?: number;
+        endLine?: number;
+        lineNumbers?: boolean;
+      };
+    }
+  | { name: 'read_files'; args: { paths: string[] } }
   | { name: 'get_active_editor_context'; args: { path?: string } }
   | {
       name: 'search_workspace';
-      args: { query: string; glob?: string; limit?: number; offset?: number };
+      args: {
+        query: string;
+        glob?: string;
+        limit?: number;
+        offset?: number;
+        isRegex?: boolean;
+        caseSensitive?: boolean;
+        wholeWord?: boolean;
+        contextLines?: number;
+        filesOnly?: boolean;
+      };
     }
   | {
       name: 'propose_file_edit';
@@ -372,6 +421,10 @@ export type ValidatedToolCall =
   | {
       name: 'create_folder' | 'delete_file' | 'delete_folder';
       args: { path: string; summary: string };
+    }
+  | {
+      name: 'move_path';
+      args: { sourcePath: string; destinationPath: string; summary: string; overwrite?: boolean };
     }
   | {
       name: 'git_manager';
@@ -395,12 +448,14 @@ export type ValidatedToolCall =
 const KNOWN_TOOLS = new Set<ToolName>([
   'list_workspace_files',
   'read_file',
+  'read_files',
   'get_active_editor_context',
   'search_workspace',
   'propose_file_edit',
   'create_folder',
   'delete_file',
   'delete_folder',
+  'move_path',
   'git_manager',
   'run_terminal_command',
 ]);
@@ -441,25 +496,54 @@ export function validateToolArguments(name: string, value: unknown): ValidatedTo
   const args = record(value);
   switch (name as ToolName) {
     case 'list_workspace_files': {
-      assertKeys(args, ['glob', 'path', 'limit', 'offset']);
+      assertKeys(args, ['glob', 'path', 'limit', 'offset', 'depth']);
       return {
         name: 'list_workspace_files',
         args: {
           glob: optionalGlob(args),
           limit: optionalLimit(args, 'limit', 200),
           offset: optionalOffset(args, 'offset'),
+          depth: optionalBoundedInt(args, 'depth', 1, 20),
         },
       };
     }
     case 'read_file': {
-      assertKeys(args, ['path', 'filePath', 'file_path', 'limit', 'offset']);
+      assertKeys(args, [...PATH_KEYS, 'limit', 'offset', 'startLine', 'endLine', 'lineNumbers']);
+      const startLine = optionalBoundedInt(args, 'startLine', 1, 10_000_000);
+      const endLine = optionalBoundedInt(args, 'endLine', 1, 10_000_000);
+      if (startLine !== undefined && endLine !== undefined && endLine < startLine) {
+        throw new Error('Argument endLine must be greater than or equal to startLine.');
+      }
       return {
         name: 'read_file',
         args: {
           path: validateRelativePath(firstString(args, PATH_KEYS, 1024, true)),
           limit: optionalLimit(args, 'limit', 2000),
           offset: optionalOffset(args, 'offset'),
+          ...(startLine !== undefined ? { startLine } : {}),
+          ...(endLine !== undefined ? { endLine } : {}),
+          ...(optionalBoolean(args, 'lineNumbers') !== undefined
+            ? { lineNumbers: optionalBoolean(args, 'lineNumbers') }
+            : {}),
         },
+      };
+    }
+    case 'read_files': {
+      assertKeys(args, ['paths', 'files']);
+      const rawPaths = args.paths ?? args.files;
+      if (
+        !Array.isArray(rawPaths) ||
+        rawPaths.length === 0 ||
+        rawPaths.length > 10 ||
+        rawPaths.some((p) => typeof p !== 'string' || !p.trim() || p.length > 1024)
+      ) {
+        throw new Error(
+          'Argument paths must be a non-empty array of 1 to 10 workspace-relative file paths.'
+        );
+      }
+      return {
+        name: 'read_files',
+        args: { paths: rawPaths as string[] },
       };
     }
     case 'get_active_editor_context': {
@@ -468,14 +552,36 @@ export function validateToolArguments(name: string, value: unknown): ValidatedTo
       return { name: 'get_active_editor_context', args: { path } };
     }
     case 'search_workspace': {
-      assertKeys(args, ['query', 'glob', 'path', 'limit', 'offset']);
+      assertKeys(args, [
+        'query',
+        'glob',
+        'path',
+        'limit',
+        'offset',
+        'isRegex',
+        'regex',
+        'caseSensitive',
+        'wholeWord',
+        'contextLines',
+        'filesOnly',
+      ]);
+      const isRegex = optionalBoolean(args, 'isRegex') ?? optionalBoolean(args, 'regex');
+      const caseSensitive = optionalBoolean(args, 'caseSensitive');
+      const wholeWord = optionalBoolean(args, 'wholeWord');
+      const contextLines = optionalBoundedInt(args, 'contextLines', 0, 5);
+      const filesOnly = optionalBoolean(args, 'filesOnly');
       return {
         name: 'search_workspace',
         args: {
           query: firstString(args, ['query'], 2000, true)!,
           glob: optionalGlob(args),
-          limit: optionalLimit(args, 'limit', 60),
+          limit: optionalLimit(args, 'limit', 200),
           offset: optionalOffset(args, 'offset'),
+          ...(isRegex !== undefined ? { isRegex } : {}),
+          ...(caseSensitive !== undefined ? { caseSensitive } : {}),
+          ...(wholeWord !== undefined ? { wholeWord } : {}),
+          ...(contextLines !== undefined ? { contextLines } : {}),
+          ...(filesOnly !== undefined ? { filesOnly } : {}),
         },
       };
     }
@@ -596,6 +702,27 @@ export function validateToolArguments(name: string, value: unknown): ValidatedTo
           summary:
             firstString(args, SUMMARY_KEYS, 2000) ||
             `${toolName.replace('_', ' ')} requested by Nemotron`,
+        },
+      };
+    }
+    case 'move_path': {
+      const srcKeys = ['sourcePath', 'source', 'from', 'oldPath', 'old_path', 'path'];
+      const dstKeys = ['destinationPath', 'destination', 'to', 'newPath', 'new_path', 'targetPath'];
+      assertKeys(args, [...srcKeys, ...dstKeys, ...SUMMARY_KEYS, 'overwrite']);
+      const sourcePath = validateRelativePath(firstString(args, srcKeys, 1024, true), 'sourcePath');
+      const destinationPath = validateRelativePath(
+        firstString(args, dstKeys, 1024, true),
+        'destinationPath'
+      );
+      const overwrite = optionalBoolean(args, 'overwrite');
+      return {
+        name: 'move_path',
+        args: {
+          sourcePath,
+          destinationPath,
+          summary:
+            firstString(args, SUMMARY_KEYS, 2000) || `Move ${sourcePath} to ${destinationPath}`,
+          ...(overwrite !== undefined ? { overwrite } : {}),
         },
       };
     }

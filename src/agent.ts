@@ -329,6 +329,34 @@ export class AgentLoop {
             seenCalls.clear(); // Workspace state changed; future calls must be reevaluated.
             this.post({ type: 'status', text: 'Changes saved · checking the updated code…' });
           } else if (
+            (name === 'create_folder' ||
+              name === 'delete_file' ||
+              name === 'delete_folder' ||
+              name === 'move_path') &&
+            resultStatus === 'success'
+          ) {
+            seenCalls.clear(); // Filesystem structure changed; future calls must be reevaluated.
+          } else if (
+            name === 'git_manager' &&
+            resultStatus === 'success' &&
+            typeof (args as Record<string, unknown>)?.action === 'string' &&
+            ![
+              'status',
+              'diff',
+              'diff_staged',
+              'log',
+              'branch_list',
+              'remote_list',
+              'tag_list',
+              'show',
+              'stash_list',
+              'blame',
+              'clean_preview',
+              'worktree_list',
+            ].includes(String((args as Record<string, unknown>).action))
+          ) {
+            seenCalls.clear(); // Mutating Git actions can change working-tree/index state.
+          } else if (
             name === 'run_terminal_command' &&
             result.startsWith('Command execution result: SUCCESS')
           ) {

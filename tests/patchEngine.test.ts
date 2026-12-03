@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { applyExactTextPatches, createPatchPreview } from '../src/patchEngine';
+import {
+  applyExactTextPatches,
+  createFileUnifiedDiff,
+  createPatchPreview,
+} from '../src/patchEngine';
 
 describe('applyExactTextPatches', () => {
   it('changes only exact targeted sections and preserves surrounding content', () => {
@@ -144,4 +148,33 @@ it('recovers multiply escaped JSON property anchors and escaped line breaks', ()
     },
   ]);
   expect(result.text).toContain('"src/**/*.tsx"');
+});
+
+it('recovers whitespace-normalized blocks that contain blank lines', () => {
+  const source = 'function demo() {\n\t  const a = 1;\n\n\t  return a;\n}';
+  const result = applyExactTextPatches(source, [
+    {
+      oldText: 'function demo() {\n  const a = 1;\n\n  return a;\n}',
+      newText: 'function demo() {\n  const a = 2;\n  const b = 3;\n\n  return a + b;\n}',
+    },
+  ]);
+  expect(result.text).toBe(
+    'function demo() {\n\t  const a = 2;\n\t  const b = 3;\n\n\t  return a + b;\n}'
+  );
+});
+
+it('includes line numbers when rejecting ambiguous anchors and builds unified diffs without duplicating same-line edits', () => {
+  expect(() =>
+    applyExactTextPatches('x();\nother();\nx();', [{ oldText: 'x();', newText: 'y();' }])
+  ).toThrow(/lines 1, 3/);
+
+  const source = 'line 1\nconst a = 1; const b = 2;\nline 3\n';
+  const result = applyExactTextPatches(source, [
+    { oldText: 'const a = 1;', newText: 'const a = 10;' },
+    { oldText: 'const b = 2;', newText: 'const b = 20;' },
+  ]);
+  const diff = createFileUnifiedDiff(source, result.patches);
+  expect(diff).toContain('@@ -1,3 +1,3 @@');
+  expect(diff.match(/- const a = 1; const b = 2;/g)?.length).toBe(1);
+  expect(diff.match(/\+ const a = 10; const b = 20;/g)?.length).toBe(1);
 });

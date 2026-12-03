@@ -1,25 +1,33 @@
 import { useState } from 'react';
-import type { ToolItem } from '../../types/agent';
+import { friendlyToolName, type ToolItem } from '../../types/agent';
 import { Icon } from '../shared/Icon';
 
-const names: Record<string, string> = {
-  search_workspace: 'Searching your workspace',
-  read_file: 'Reading a file',
-  list_files: 'Browsing project files',
-  propose_file_edit: 'Preparing a code change',
-  run_terminal_command: 'Running a terminal command',
-  get_diagnostics: 'Checking code diagnostics',
-  search_web: 'Searching the web',
-};
+function summarizeToolArgs(item: ToolItem): string {
+  const args = item.args || {};
+  switch (item.name) {
+    case 'propose_file_edit':
+    case 'read_file':
+    case 'create_folder':
+    case 'delete_file':
+    case 'delete_folder':
+      return String(args.path || args.filePath || args.file_path || '');
+    case 'read_files':
+      return Array.isArray(args.paths) ? args.paths.join(', ') : '';
+    case 'move_path':
+      return args.sourcePath && args.destinationPath
+        ? `${String(args.sourcePath)} → ${String(args.destinationPath)}`
+        : JSON.stringify(args);
+    case 'run_terminal_command':
+      return String(args.command || '');
+    default:
+      return JSON.stringify(args);
+  }
+}
+
 export function ToolActivity({ item }: { item: ToolItem }) {
-  const [open, setOpen] = useState(item.status === 'running');
-  const label = names[item.name] || item.name.replace(/_/g, ' ');
-  const detail =
-    item.name === 'propose_file_edit'
-      ? String(item.args.path || '')
-      : item.name === 'run_terminal_command'
-        ? String(item.args.command || '')
-        : JSON.stringify(item.args || {});
+  const [open, setOpen] = useState(item.status !== 'running');
+  const label = friendlyToolName(item.name);
+  const detail = summarizeToolArgs(item);
   return (
     <details
       className="expandable tool"

@@ -346,3 +346,71 @@ it('repairs literal tabs and carriage returns inside serialized edit source', ()
   });
   expect(result).toMatchObject({ args: { edits: [{ oldText, newText }] } });
 });
+
+it('validates new file manager tools and extended read/list/search options', () => {
+  expect(validateToolArguments('read_files', { paths: ['src/a.ts', 'src/b.ts'] })).toMatchObject({
+    name: 'read_files',
+    args: { paths: ['src/a.ts', 'src/b.ts'] },
+  });
+
+  expect(
+    validateToolArguments('move_path', {
+      from: 'src/old.ts',
+      to: 'src/new.ts',
+      reason: 'Rename file',
+      overwrite: true,
+    })
+  ).toMatchObject({
+    name: 'move_path',
+    args: {
+      sourcePath: 'src/old.ts',
+      destinationPath: 'src/new.ts',
+      summary: 'Rename file',
+      overwrite: true,
+    },
+  });
+
+  expect(
+    validateToolArguments('read_file', {
+      path: 'src/a.ts',
+      startLine: 10,
+      endLine: 25,
+      lineNumbers: true,
+    })
+  ).toMatchObject({
+    name: 'read_file',
+    args: { path: 'src/a.ts', startLine: 10, endLine: 25, lineNumbers: true },
+  });
+
+  expect(() =>
+    validateToolArguments('read_file', { path: 'src/a.ts', startLine: 25, endLine: 10 })
+  ).toThrow(/endLine must be greater than or equal to startLine/);
+
+  expect(validateToolArguments('list_workspace_files', { glob: 'src', depth: 2 })).toMatchObject({
+    name: 'list_workspace_files',
+    args: { glob: '{src,src/**/*}', depth: 2 },
+  });
+
+  expect(
+    validateToolArguments('search_workspace', {
+      query: 'foo\\(',
+      isRegex: true,
+      caseSensitive: true,
+      wholeWord: false,
+      contextLines: 2,
+      filesOnly: false,
+      limit: 150,
+    })
+  ).toMatchObject({
+    name: 'search_workspace',
+    args: {
+      query: 'foo\\(',
+      isRegex: true,
+      caseSensitive: true,
+      wholeWord: false,
+      contextLines: 2,
+      filesOnly: false,
+      limit: 150,
+    },
+  });
+});

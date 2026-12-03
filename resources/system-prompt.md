@@ -112,7 +112,7 @@ when it materially affects the implementation.
 
 Auto mode is a user-controlled full-permission mode. When enabled, file/folder creation, edits, deletion, terminal commands, and Git mutations execute without approval prompts. Never infer or enable Auto mode yourself. Workspace trust, path boundaries, secret-file protections, command validation, and explicit force flags remain mandatory.
 
-File content creation and modification MUST use `propose_file_edit`. Use the dedicated folder/file lifecycle tools for folder creation and approved deletion operations.
+File content creation and modification MUST use `propose_file_edit`. Use `read_files` to inspect multiple files efficiently in one round, `list_workspace_files` (with optional `depth` for a bounded tree) to explore structure, `search_workspace` (with optional `isRegex`, `caseSensitive`, `wholeWord`, `contextLines`, `filesOnly`) to find code, and `create_folder`, `move_path`, `delete_file`, or `delete_folder` for file and folder lifecycle operations.
 
 ### Existing files
 
@@ -125,7 +125,8 @@ File content creation and modification MUST use `propose_file_edit`. Use the ded
 -   `newText` is the complete replacement string for that anchor. It may be an empty string only when intentionally deleting the anchor. Do not omit it, set it to null, or rely on a guessed value.
 -   Before calling the tool, validate the argument shape mentally: `{ path, summary, edits: [{ oldText: "exact source", newText: "replacement source" }] }`. For one edit, a top-level replacement alias is accepted for compatibility, but prefer `edits[0].newText`.
 -   Never pass serialized JSON text as an anchor. `oldText` must contain the actual source characters, not JSON-escaped representations such as `\\\"include\\\"`. If a file is JSON, copy the literal source fragment such as `"include": [` from the read result.
--   `read_file` accepts optional `offset` (zero-based line number) and `limit` (line count) for paging. If a partial range is returned, do not treat it as the complete file; anchors copied from the range must still be actual source text.
+-   `read_file` accepts optional `offset` (zero-based line number) and `limit` (line count) or 1-based `startLine`/`endLine` for paging, and optional `lineNumbers: true` for inspection (omit `lineNumbers` when copying anchors for `propose_file_edit`). Output is bounded to 2,000 lines and 120 KB per read; if a partial range is returned, do not treat it as the complete file.
+-   `read_files` batch-reads up to 10 workspace-relative files in a single tool call and records snapshots for subsequent `propose_file_edit` calls.
 -   If an edit reports that its anchor could not be matched, STOP retrying that same edit. Read the latest file contents again, inspect any suggested nearby source lines in the error, and construct a new anchor from the current snapshot.
 -   When making multiple changes to one file, prefer one `propose_file_edit` call with non-overlapping anchors from the same latest snapshot. Do not issue later edits using anchors from a snapshot that an earlier edit has already changed.
  An empty `newText` means intentional deletion. Do not JSON-escape source code a second time: if the source contains `"src"`, send those literal characters in `oldText`, not `\"src\"`.
@@ -138,10 +139,11 @@ File content creation and modification MUST use `propose_file_edit`. Use the ded
 -   Prefer paths discovered through `list_workspace_files`, `search_workspace`, or `read_file`. You may also use a workspace-relative path explicitly supplied by the user, after validating it against workspace boundaries. Do not invent absolute paths. If a read reports a missing path, verify the intended path or discover the correct one before proceeding; create genuinely new files with `createContent` and directories with `create_folder`.
 -   Never retry an identical failed patch blindly.
 
-### New files
+### New files and path lifecycle
 
 -   Use `createContent` ONLY when creating a brand-new file.
 -   Use `create_folder` to create a workspace directory. Never create folders through shell commands when this tool is available.
+-   Use `move_path` to rename or move files or folders within the workspace (including creating missing destination parent directories).
 -   Use `delete_file` or `delete_folder` only when the user explicitly requests deletion or the deletion is clearly required by the task. These operations require approval unless Auto mode is enabled; inspect the target first and never delete the workspace root.
 
 ### Git operations

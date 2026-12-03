@@ -136,13 +136,21 @@ function findLastIndex<T>(items: T[], predicate: (item: T, index: number) => boo
   return -1;
 }
 const id = () => `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-const friendlyToolName = (name: string) =>
+export const friendlyToolName = (name: string) =>
   (
     ({
-      search_workspace: 'Searching your workspace',
-      read_file: 'Reading a file',
+      list_workspace_files: 'Browsing project files',
       list_files: 'Browsing project files',
+      read_file: 'Reading a file',
+      read_files: 'Reading multiple files',
+      get_active_editor_context: 'Inspecting active editor',
+      search_workspace: 'Searching your workspace',
       propose_file_edit: 'Preparing a code change',
+      create_folder: 'Creating a folder',
+      delete_file: 'Deleting a file',
+      delete_folder: 'Deleting a folder',
+      move_path: 'Moving or renaming a path',
+      git_manager: 'Running Git operation',
       run_terminal_command: 'Running a terminal command',
       get_diagnostics: 'Checking code diagnostics',
       search_web: 'Searching the web',
@@ -275,22 +283,33 @@ export function agentReducer(state: AgentState, message: any): AgentState {
       };
     case 'assistantStart': {
       const timeline = [...state.timeline];
-      if (
-        timeline.at(-1)?.kind === 'assistant' &&
-        !(timeline.at(-1) as AssistantMessageItem).content
-      )
-        timeline.pop();
-      timeline.push({ id: id(), kind: 'assistant', content: '', reasoning: '' });
+      // When not already busy, this is a new response round. Clear the
+      // previous assistant's content so only one "Preparing response" bubble
+      // shows instead of old text lingering next to the new loading state.
+      // When already busy, reuse the existing pending assistant.
+      if (!state.busy) {
+        const lastIdx = findLastIndex(timeline, (item) => item.kind === 'assistant');
+        if (lastIdx >= 0) {
+          timeline[lastIdx] = {
+            ...(timeline[lastIdx] as AssistantMessageItem),
+            content: '',
+            reasoning: '',
+            error: undefined,
+          } as AssistantMessageItem;
+        } else {
+          timeline.push({ id: id(), kind: 'assistant', content: '', reasoning: '' });
+        }
+      }
       return { ...state, timeline, busy: true, status: 'Thinking…' };
     }
     case 'assistantResume': {
       const timeline = [...state.timeline];
-      if (
-        timeline.at(-1)?.kind === 'assistant' &&
-        !(timeline.at(-1) as AssistantMessageItem).content
-      )
-        timeline.pop();
-      timeline.push({ id: id(), kind: 'assistant', content: '', reasoning: '' });
+      const last = timeline.at(-1);
+      // Only push a new empty assistant message when there isn't already one
+      // pending (avoids stacking multiple "Preparing response" states).
+      if (!last || last.kind !== 'assistant' || last.content.trim() || last.reasoning.trim()) {
+        timeline.push({ id: id(), kind: 'assistant', content: '', reasoning: '' });
+      }
       return { ...state, timeline, busy: true };
     }
     case 'userMessage':

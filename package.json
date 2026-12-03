@@ -2,7 +2,7 @@
   "name": "nemotron-coding-agent",
   "displayName": "Nemotron Coding Agent",
   "description": "A workspace-aware coding agent powered by NVIDIA Nemotron, with optional Auto mode and granular command permissions.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "icon": "media/extension-icon.png",
   "publisher": "rjryt",
   "license": "SEE LICENSE IN LICENSE",
@@ -25,12 +25,6 @@
     "chat"
   ],
   "main": "./dist/src/extension.js",
-  "activationEvents": [
-    "onView:nemotronAgent.chatView",
-    "onCommand:nemotronAgent.setApiKey",
-    "onCommand:nemotronAgent.newChat",
-    "onCommand:nemotronAgent.generateCommitMessage"
-  ],
   "contributes": {
     "viewsContainers": {
       "activitybar": [

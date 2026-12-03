@@ -1,4 +1,6 @@
 import * as path from 'node:path';
+import * as child_process from 'node:child_process';
+import { promisify } from 'node:util';
 import * as vscode from 'vscode';
 import {
   isSensitivePath,
@@ -7,25 +9,10 @@ import {
   validateCommand,
   buildSafeCommand,
 } from './security';
-import {
-  EXCLUDES,
-  MAX_FILE_READ_BYTES,
-  MAX_FILE_EDIT_BYTES,
-  MAX_FILE_REPLACE_BYTES,
-  MAX_CREATE_CONTENT_CHARS,
-  MAX_COMMAND_LENGTH,
-  MAX_SEARCH_FILE_BYTES,
-  MAX_SEARCH_TOTAL_BYTES,
-  MAX_SEARCH_FILES,
-  MAX_SEARCH_RESULT_LIMIT,
-  COMMAND_TIMEOUT_MS,
-  COMMAND_MAX_BUFFER,
-} from './config';
-import * as child_process from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { promisify } from 'node:util';
-import { applyExactTextPatches, createPatchPreview, TextPatch } from './patchEngine';
+import { MAX_COMMAND_LENGTH, COMMAND_TIMEOUT_MS, COMMAND_MAX_BUFFER } from './config';
+import type { TextPatch } from './patchEngine';
 import type { AgentLogger } from './logger';
+import { FileManager, ReadFileOptions, SearchWorkspaceOptions } from './fileManager';
 
 const execAsync = promisify(child_process.exec);
 const execFileAsync = promisify(child_process.execFile);
@@ -73,17 +60,21 @@ export interface EditProgress {
 
 export class ToolRegistry {
   private readonly askApproval: AskApproval;
-  // SHA-256 of the full text last returned to the model by read_file, keyed by
-  // workspace-relative path. Used to explain stale-anchor edit failures.
-  private readonly readSnapshots = new Map<string, string>();
+  private readonly fileManager: FileManager;
 
   constructor(
     askApproval: AskApproval,
-    private readonly onEditProgress?: (progress: EditProgress) => void,
+    onEditProgress?: (progress: EditProgress) => void,
     private readonly logger?: AgentLogger,
     private readonly isAutoMode: () => boolean = () => false
   ) {
     this.askApproval = askApproval;
+    this.fileManager = new FileManager(
+      (payload, signal) => this.requestApproval(payload, signal),
+      onEditProgress,
+      logger,
+      isAutoMode
+    );
   }
 
   toolDefinitions(): Array<{
@@ -96,17 +87,25 @@ export class ToolRegistry {
         function: {
           name: 'list_workspace_files',
           description:
-            'List relevant files in the opened workspace. Use a glob such as **/*.tsx or **/*config*.',
+            'List files (or a bounded directory tree with depth) in the opened workspace, sorted deterministically. Use glob such as **/*.tsx or a folder path prefix.',
           parameters: {
             type: 'object',
             properties: {
-              glob: { type: 'string', description: 'Optional glob pattern; defaults to **/*.' },
+              glob: {
+                type: 'string',
+                description: 'Optional glob pattern or folder prefix; defaults to **/*.',
+              },
               path: {
                 type: 'string',
                 description: 'Alias for glob; may be a workspace-relative folder prefix.',
               },
-              limit: { type: 'integer', description: 'Maximum number of paths (max 200).' },
+              limit: { type: 'integer', description: 'Maximum number of entries (1-200).' },
               offset: { type: 'integer', description: 'Optional zero-based pagination offset.' },
+              depth: {
+                type: 'integer',
+                description:
+                  'Optional directory tree depth (1-20). Collapses deeper paths into folder/ entries.',
+              },
             },
             required: [],
           },
@@ -117,7 +116,7 @@ export class ToolRegistry {
         function: {
           name: 'read_file',
           description:
-            'Read a UTF-8 text file from the workspace. Paths must be relative to the workspace root.',
+            'Read a UTF-8 text file from the workspace (prefers live unsaved editor buffers when open). Paths must be relative to the workspace root.',
           parameters: {
             type: 'object',
             properties: {
@@ -130,8 +129,42 @@ export class ToolRegistry {
                 description: 'Optional maximum number of lines to return (1-2000).',
               },
               offset: { type: 'integer', description: 'Optional zero-based starting line offset.' },
+              startLine: {
+                type: 'integer',
+                description: 'Optional 1-based starting line number (alternative to offset).',
+              },
+              endLine: {
+                type: 'integer',
+                description: 'Optional 1-based inclusive ending line number.',
+              },
+              lineNumbers: {
+                type: 'boolean',
+                description:
+                  'Optional; prefix returned lines with line numbers for inspection (omit when copying anchors for propose_file_edit).',
+              },
             },
             required: [],
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'read_files',
+          description:
+            'Batch-read 1 to 10 workspace-relative text files in a single tool call, sharing a 120 KB budget and recording snapshots for subsequent edits.',
+          parameters: {
+            type: 'object',
+            properties: {
+              paths: {
+                type: 'array',
+                items: { type: 'string' },
+                minItems: 1,
+                maxItems: 10,
+                description: 'Workspace-relative file paths to read.',
+              },
+            },
+            required: ['paths'],
           },
         },
       },
@@ -161,15 +194,29 @@ export class ToolRegistry {
         function: {
           name: 'search_workspace',
           description:
-            'Search text in workspace files using VS Code file discovery and bounded content reads. Searches up to 10,000 files and 100 MB per request, skips binary/sensitive/oversized files, and explicitly reports when a safety limit may make a no-match result incomplete. Returns matching file paths, line numbers, and short matching lines.',
+            'Search workspace files (including dirty open editor buffers) using literal text or regular expressions with optional context lines or files-only summary.',
           parameters: {
             type: 'object',
             properties: {
-              query: { type: 'string' },
-              glob: { type: 'string', description: 'Optional file glob, for example **/*.{ts,x}.' },
+              query: { type: 'string', description: 'Search text or regex pattern.' },
+              glob: {
+                type: 'string',
+                description: 'Optional file glob, for example **/*.{ts,tsx}.',
+              },
               path: { type: 'string', description: 'Alias for the file glob or path prefix.' },
-              limit: { type: 'integer' },
+              limit: { type: 'integer', description: 'Maximum matches per page (1-200).' },
               offset: { type: 'integer', description: 'Optional zero-based pagination offset.' },
+              isRegex: { type: 'boolean', description: 'Treat query as a JavaScript RegExp.' },
+              caseSensitive: { type: 'boolean', description: 'Match case-sensitively.' },
+              wholeWord: { type: 'boolean', description: 'Match whole words only.' },
+              contextLines: {
+                type: 'integer',
+                description: 'Optional surrounding lines (0-5) around each match.',
+              },
+              filesOnly: {
+                type: 'boolean',
+                description: 'Return matching file paths with match counts only.',
+              },
             },
             required: ['query'],
           },
@@ -257,6 +304,30 @@ export class ToolRegistry {
           },
         },
       })),
+      {
+        type: 'function',
+        function: {
+          name: 'move_path',
+          description:
+            'Move or rename a workspace file or folder (automatically creating missing destination parent folders). Requires approval unless Auto mode is enabled.',
+          parameters: {
+            type: 'object',
+            properties: {
+              sourcePath: { type: 'string', description: 'Existing workspace-relative path.' },
+              destinationPath: {
+                type: 'string',
+                description: 'New workspace-relative path.',
+              },
+              summary: { type: 'string', description: 'Why this move or rename is needed.' },
+              overwrite: {
+                type: 'boolean',
+                description: 'Set true only when intentionally replacing an existing destination.',
+              },
+            },
+            required: ['sourcePath', 'destinationPath'],
+          },
+        },
+      },
       {
         type: 'function',
         function: {
@@ -367,218 +438,72 @@ export class ToolRegistry {
     ];
   }
 
-  async createFolder(
+  listFiles(
+    glob?: string,
+    rawLimit?: number,
+    rawOffset?: number,
+    depth?: number
+  ): Promise<ToolResult> {
+    return this.fileManager.listFiles(glob, rawLimit, rawOffset, depth);
+  }
+
+  readFile(
     relativePath: string,
+    rawLimit?: number,
+    rawOffset?: number,
+    options?: ReadFileOptions
+  ): Promise<ToolResult> {
+    return this.fileManager.readFile(relativePath, rawLimit, rawOffset, options);
+  }
+
+  readFiles(paths: string[]): Promise<ToolResult> {
+    return this.fileManager.readFiles(paths);
+  }
+
+  getActiveEditorContext(): ToolResult {
+    return this.fileManager.getActiveEditorContext();
+  }
+
+  searchWorkspace(
+    query: string,
+    glob?: string,
+    rawLimit?: number,
+    rawOffset?: number,
+    options?: SearchWorkspaceOptions
+  ): Promise<ToolResult> {
+    return this.fileManager.searchWorkspace(query, glob, rawLimit, rawOffset, options);
+  }
+
+  proposeFileEdit(
+    relativePath: string,
+    edits: TextPatch[] | undefined,
+    createContent: string | undefined,
     summary: string,
     signal?: AbortSignal
   ): Promise<ToolResult> {
-    const root = vscode.workspace.workspaceFolders?.[0]?.uri;
-    if (!root) throw new Error('No workspace folder is open.');
-    if (!vscode.workspace.isTrusted)
-      throw new Error('Folder creation is disabled in an untrusted workspace.');
-    const uri = safeUri(relativePath, root);
-    await assertPathInsideWorkspace(uri, root);
-    try {
-      await vscode.workspace.fs.stat(uri);
-      throw new Error(`The folder path already exists: ${relativePath}.`);
-    } catch (error: unknown) {
-      if (!isFileNotFound(error)) throw error;
-    }
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const decision = await this.requestApproval(
-      {
-        id,
-        kind: 'file',
-        title: `Create folder ${relativePath}`,
-        summary: summary || 'Create workspace folder',
-        path: relativePath,
-        oldPreview: '(does not exist)',
-        newPreview: `Directory: ${relativePath}`,
-      },
-      signal
-    );
-    if (decision === 'cancel' && signal?.aborted)
-      throw new Error('Request cancelled while waiting for folder-creation approval.');
-    if (decision === 'cancel')
-      return {
-        content: `User cancelled folder creation: ${relativePath}. Do not retry the same operation.`,
-        status: 'cancelled',
-      };
-    if (signal?.aborted) throw new Error('Request cancelled before folder creation.');
-    await assertPathInsideWorkspace(uri, root);
-    try {
-      await vscode.workspace.fs.stat(uri);
-      throw new Error(
-        `The path appeared while approval was pending: ${relativePath}. Nothing was created.`
-      );
-    } catch (error: unknown) {
-      if (!isFileNotFound(error)) throw error;
-    }
-    await vscode.workspace.fs.createDirectory(uri);
-    const stat = await vscode.workspace.fs.stat(uri);
-    if (!(stat.type & vscode.FileType.Directory))
-      throw new Error(`Folder creation could not be verified: ${relativePath}.`);
-    return {
-      content: `Successfully created and verified folder ${relativePath}.`,
-      status: 'success',
-    };
+    return this.fileManager.proposeFileEdit(relativePath, edits, createContent, summary, signal);
   }
 
-  async deleteFile(
-    relativePath: string,
+  createFolder(relativePath: string, summary: string, signal?: AbortSignal): Promise<ToolResult> {
+    return this.fileManager.createFolder(relativePath, summary, signal);
+  }
+
+  deleteFile(relativePath: string, summary: string, signal?: AbortSignal): Promise<ToolResult> {
+    return this.fileManager.deleteFile(relativePath, summary, signal);
+  }
+
+  deleteFolder(relativePath: string, summary: string, signal?: AbortSignal): Promise<ToolResult> {
+    return this.fileManager.deleteFolder(relativePath, summary, signal);
+  }
+
+  movePath(
+    sourcePath: string,
+    destinationPath: string,
     summary: string,
+    overwrite?: boolean,
     signal?: AbortSignal
   ): Promise<ToolResult> {
-    if (isSensitivePath(relativePath))
-      throw new Error('Deleting environment files, private keys, and secret files is blocked.');
-    const root = vscode.workspace.workspaceFolders?.[0]?.uri;
-    if (!root) throw new Error('No workspace folder is open.');
-    if (!vscode.workspace.isTrusted)
-      throw new Error('File deletion is disabled in an untrusted workspace.');
-    const uri = safeUri(relativePath, root);
-    await assertPathInsideWorkspace(uri, root);
-    const before = await vscode.workspace.fs.stat(uri);
-    if (before.type & vscode.FileType.Directory)
-      throw new Error('The target is a directory. Use delete_folder instead.');
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const decision = await this.requestApproval(
-      {
-        id,
-        kind: 'file',
-        title: `Delete file ${relativePath}`,
-        summary: summary || 'Delete workspace file',
-        path: relativePath,
-        oldPreview: `File: ${relativePath}\nSize: ${before.size} bytes`,
-        newPreview: '(file moved to trash, when supported)',
-      },
-      signal
-    );
-    if (decision === 'cancel' && signal?.aborted)
-      throw new Error('Request cancelled while waiting for file-deletion approval.');
-    if (decision === 'cancel')
-      return {
-        content: `User cancelled deletion of ${relativePath}. Do not retry the same operation.`,
-        status: 'cancelled',
-      };
-    if (signal?.aborted) throw new Error('Request cancelled before file deletion.');
-    await assertPathInsideWorkspace(uri, root);
-    const current = await vscode.workspace.fs.stat(uri);
-    if (
-      current.mtime !== before.mtime ||
-      current.size !== before.size ||
-      current.type !== before.type
-    )
-      throw new Error(
-        'The file changed while approval was pending. Nothing was deleted; inspect it and retry with fresh context.'
-      );
-    await vscode.workspace.fs.delete(uri, { useTrash: true });
-    try {
-      await vscode.workspace.fs.stat(uri);
-      throw new Error(`Deletion verification failed: ${relativePath} still exists.`);
-    } catch (error: unknown) {
-      if (!isFileNotFound(error)) throw error;
-    }
-    return {
-      content: `Successfully deleted ${relativePath}${process.platform === 'win32' ? ' (trash behavior depends on the VS Code file-system provider)' : ''}.`,
-      status: 'success',
-    };
-  }
-
-  async deleteFolder(
-    relativePath: string,
-    summary: string,
-    signal?: AbortSignal
-  ): Promise<ToolResult> {
-    const root = vscode.workspace.workspaceFolders?.[0]?.uri;
-    if (!root) throw new Error('No workspace folder is open.');
-    if (!vscode.workspace.isTrusted)
-      throw new Error('Folder deletion is disabled in an untrusted workspace.');
-    const uri = safeUri(relativePath, root);
-    await assertPathInsideWorkspace(uri, root);
-    if (
-      uri.toString() === root.toString() ||
-      path.resolve(uri.fsPath) === path.resolve(root.fsPath)
-    )
-      throw new Error('Deleting the workspace root is blocked.');
-    const before = await vscode.workspace.fs.stat(uri);
-    if (!(before.type & vscode.FileType.Directory))
-      throw new Error('The target is not a directory. Use delete_file for files.');
-    const inventory = await this.inventoryFolder(uri, 10000);
-    const sensitiveEntries = inventory.entries.filter((entry) =>
-      isSensitivePath(path.posix.join(relativePath.replace(/\\/g, '/'), entry))
-    );
-    if (sensitiveEntries.length)
-      throw new Error(
-        `Folder deletion is blocked because it contains protected secret paths: ${sensitiveEntries.slice(0, 10).join(', ')}.`
-      );
-    const preview = inventory.entries.slice(0, 80).join('\n') || '(empty folder)';
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const decision = await this.requestApproval(
-      {
-        id,
-        kind: 'file',
-        title: `Delete folder ${relativePath}`,
-        summary: summary || 'Recursively delete workspace folder',
-        path: relativePath,
-        oldPreview: `${inventory.files} files, ${inventory.directories} subfolders\n${preview}${inventory.entries.length > 80 ? '\n… additional entries omitted …' : ''}`,
-        newPreview: '(entire folder moved to trash, when supported)',
-      },
-      signal
-    );
-    if (decision === 'cancel' && signal?.aborted)
-      throw new Error('Request cancelled while waiting for folder-deletion approval.');
-    if (decision === 'cancel')
-      return {
-        content: `User cancelled deletion of folder ${relativePath}. Do not retry the same operation.`,
-        status: 'cancelled',
-      };
-    if (signal?.aborted) throw new Error('Request cancelled before folder deletion.');
-    await assertPathInsideWorkspace(uri, root);
-    const current = await vscode.workspace.fs.stat(uri);
-    if (current.mtime !== before.mtime || current.type !== before.type)
-      throw new Error(
-        'The folder changed while approval was pending. Nothing was deleted; inspect it and retry.'
-      );
-    await vscode.workspace.fs.delete(uri, { recursive: true, useTrash: true });
-    try {
-      await vscode.workspace.fs.stat(uri);
-      throw new Error(`Deletion verification failed: ${relativePath} still exists.`);
-    } catch (error: unknown) {
-      if (!isFileNotFound(error)) throw error;
-    }
-    return {
-      content: `Successfully deleted folder ${relativePath} (${inventory.files} files and ${inventory.directories} subfolders).`,
-      status: 'success',
-    };
-  }
-
-  private async inventoryFolder(
-    uri: vscode.Uri,
-    maxEntries: number
-  ): Promise<{ files: number; directories: number; entries: string[] }> {
-    const entries: string[] = [];
-    let files = 0;
-    let directories = 0;
-    const queue: Array<{ uri: vscode.Uri; relative: string }> = [{ uri, relative: '' }];
-    while (queue.length) {
-      const current = queue.shift()!;
-      for (const [name, type] of await vscode.workspace.fs.readDirectory(current.uri)) {
-        if (entries.length >= maxEntries)
-          throw new Error(
-            `Folder contains more than ${maxEntries} entries; refusing an unbounded recursive delete.`
-          );
-        const relative = current.relative ? `${current.relative}/${name}` : name;
-        if (type & vscode.FileType.Directory) {
-          directories++;
-          entries.push(`${relative}/`);
-          queue.push({ uri: vscode.Uri.joinPath(current.uri, name), relative });
-        } else {
-          files++;
-          entries.push(relative);
-        }
-      }
-    }
-    return { files, directories, entries };
+    return this.fileManager.movePath(sourcePath, destinationPath, summary, overwrite, signal);
   }
 
   async gitManager(
@@ -633,6 +558,10 @@ export class ToolRegistry {
       ':(exclude)**/.npmrc',
       ':(exclude).netrc',
       ':(exclude)**/.netrc',
+      ':(exclude).pypirc',
+      ':(exclude)**/.pypirc',
+      ':(exclude).git-credentials',
+      ':(exclude)**/.git-credentials',
       ':(exclude)*.pem',
       ':(exclude)**/*.pem',
       ':(exclude)*.key',
@@ -643,10 +572,20 @@ export class ToolRegistry {
       ':(exclude)**/*.pfx',
       ':(exclude)*.p8',
       ':(exclude)**/*.p8',
+      ':(exclude)*.ppk',
+      ':(exclude)**/*.ppk',
+      ':(exclude)*.jks',
+      ':(exclude)**/*.jks',
+      ':(exclude)*.keystore',
+      ':(exclude)**/*.keystore',
       ':(exclude)id_rsa',
       ':(exclude)**/id_rsa',
       ':(exclude)id_ed25519',
       ':(exclude)**/id_ed25519',
+      ':(exclude)id_ecdsa',
+      ':(exclude)**/id_ecdsa',
+      ':(exclude)id_dsa',
+      ':(exclude)**/id_dsa',
       ':(exclude).secrets',
       ':(exclude)**/.secrets',
       ':(exclude)secrets.json',
@@ -659,6 +598,8 @@ export class ToolRegistry {
       ':(exclude)**/.aws/**',
       ':(exclude).gnupg/**',
       ':(exclude)**/.gnupg/**',
+      ':(exclude).kube/**',
+      ':(exclude)**/.kube/**',
     ];
     const remote = input.remote ? safeName(input.remote, 'remote name') : 'origin';
     const branch = input.branch ? safeName(input.branch, 'branch name') : undefined;
@@ -918,7 +859,6 @@ export class ToolRegistry {
         'Git write operations are disabled in an untrusted workspace. Trust this workspace first.'
       );
     const cwd = root.fsPath;
-    // Ensure Git resolves to a repository rooted inside this workspace (unless initializing one here).
     if (action !== 'init') {
       try {
         const top = await execFileAsync('git', ['rev-parse', '--show-toplevel'], {
@@ -1015,640 +955,13 @@ export class ToolRegistry {
     }
   }
 
-  async listFiles(glob?: string, rawLimit?: number, rawOffset?: number): Promise<ToolResult> {
-    const pattern = typeof glob === 'string' && glob.trim() ? glob : '**/*';
-    const limit = Math.min(Math.max(Number(rawLimit) || 100, 1), 200);
-    const offset = Math.max(0, Math.min(Number(rawOffset) || 0, 100_000));
-    const files = await vscode.workspace.findFiles(
-      pattern,
-      EXCLUDES,
-      Math.min(10_000, limit + offset + 1)
-    );
-    const page = files.slice(offset, offset + limit);
-    return {
-      content: page.length
-        ? `${page.map((uri: vscode.Uri) => vscode.workspace.asRelativePath(uri, false)).join('\n')}\n\n[Showing ${offset + 1}-${offset + page.length}${files.length > offset + page.length ? ' of more' : ''}; use offset for the next page.]`
-        : 'No files matched at this offset.',
-    };
-  }
-
-  private hashText(text: string): string {
-    return createHash('sha256').update(text).digest('hex');
-  }
-
-  private rememberReadSnapshot(relativePath: string, text: string): void {
-    if (this.readSnapshots.size >= 200) {
-      const oldest = this.readSnapshots.keys().next().value;
-      if (oldest !== undefined) this.readSnapshots.delete(oldest);
-    }
-    this.readSnapshots.set(relativePath, this.hashText(text));
-  }
-
-  private fileEditFreshnessHint(relativePath: string, currentText: string): string {
-    const lastReadHash = this.readSnapshots.get(relativePath);
-    if (lastReadHash === undefined) {
-      return ` No read_file snapshot was recorded for ${relativePath} in this session. Call read_file on this exact path first, then rebuild every oldText anchor from its current contents.`;
-    }
-    if (lastReadHash !== this.hashText(currentText)) {
-      return ` ${relativePath} changed since your last read_file, so the anchors are stale. Call read_file again and rebuild oldText from the latest contents before retrying.`;
-    }
-    return '';
-  }
-
-  async readFile(relativePath: string, rawLimit?: number, rawOffset?: number): Promise<ToolResult> {
-    if (isSensitivePath(relativePath)) {
-      throw new Error('Reading environment files, private keys, and secret files is blocked.');
-    }
-    const root = vscode.workspace.workspaceFolders?.[0]?.uri;
-    if (!root) throw new Error('No workspace folder is open.');
-    const uri = safeUri(relativePath, root);
-    await assertPathInsideWorkspace(uri, root);
-    // Prefer the open VS Code document buffer over disk bytes. The editor may
-    // contain unsaved changes; patch proposals operate on this same live buffer.
-    const openDocument = vscode.workspace.textDocuments.find(
-      (document) => document.uri.toString() === uri.toString()
-    );
-    let text: string;
-    let sourceLabel: string;
-    if (openDocument) {
-      text = openDocument.getText();
-      sourceLabel = openDocument.isDirty
-        ? 'live editor buffer; includes unsaved changes'
-        : 'open editor buffer';
-    } else {
-      let bytes: Uint8Array;
-      try {
-        bytes = await vscode.workspace.fs.readFile(uri);
-      } catch (error: unknown) {
-        if (isFileNotFound(error)) {
-          const parent = path.posix.dirname(relativePath.replace(/\\/g, '/'));
-          const siblings = await Promise.resolve(
-            vscode.workspace.findFiles(parent === '.' ? '*' : `${parent}/*`, EXCLUDES, 30)
-          ).catch(() => [] as vscode.Uri[]);
-          const basenameToken = path.posix.basename(relativePath).toLowerCase().split('.')[0];
-          let suggestions = siblings
-            .map((candidate: vscode.Uri) => vscode.workspace.asRelativePath(candidate, false))
-            .filter(
-              (candidate: string) =>
-                basenameToken && candidate.toLowerCase().includes(basenameToken)
-            )
-            .slice(0, 8);
-          if (!suggestions.length && basenameToken) {
-            const workspaceFiles = await Promise.resolve(
-              vscode.workspace.findFiles('**/*', EXCLUDES, 2500)
-            ).catch(() => [] as vscode.Uri[]);
-            suggestions = workspaceFiles
-              .map((candidate: vscode.Uri) => vscode.workspace.asRelativePath(candidate, false))
-              .filter((candidate) => candidate.toLowerCase().includes(basenameToken))
-              .slice(0, 8);
-          }
-          return {
-            content: `File not found in the current workspace: ${relativePath}. This is a missing-path result, not a read failure. Do not retry this same path. Use list_workspace_files or search_workspace to discover the real filename. If this is a genuinely new file requested by the user, create it with propose_file_edit using createContent.\n${suggestions.length ? `Similar existing paths:\n${suggestions.join('\n')}` : `No similar files were found under ${parent}.`}`,
-            isError: true,
-            status: 'failed',
-          };
-        }
-        throw error;
-      }
-      if (bytes.byteLength > MAX_FILE_READ_BYTES) {
-        throw new Error(
-          'File is larger than 50 MB. Use workspace search to inspect a relevant section.'
-        );
-      }
-      if (bytes.includes(0)) {
-        throw new Error(
-          'This appears to be a binary file. Binary file reading is not supported yet.'
-        );
-      }
-      text = Buffer.from(bytes).toString('utf8');
-      sourceLabel = 'disk snapshot';
-    }
-    if (Buffer.byteLength(text, 'utf8') > MAX_FILE_READ_BYTES) {
-      throw new Error(
-        'File is larger than 50 MB. Use workspace search to inspect a relevant section.'
-      );
-    }
-    if (text.includes('\0'))
-      throw new Error(
-        'This appears to be a binary file. Binary file reading is not supported yet.'
-      );
-    // Record the exact full-text snapshot returned to the model, so propose_file_edit
-    // can tell a stale anchor from a never-read file when a later patch fails to match.
-    this.rememberReadSnapshot(relativePath, text);
-    const allLines = text.split(/\r?\n/);
-    const offset = Math.max(0, Math.min(Number(rawOffset) || 0, Math.max(0, allLines.length - 1)));
-    const limit =
-      rawLimit === undefined
-        ? allLines.length
-        : Math.max(1, Math.min(Number(rawLimit) || 2000, 2000));
-    const selectedLines = allLines.slice(offset, offset + limit);
-    const paginated = offset > 0 || selectedLines.length < allLines.length;
-    return {
-      content: `--- ${relativePath} ---\nSnapshot source: ${sourceLabel}\nCaptured: ${new Date().toISOString()}\nLines: ${offset + 1}-${offset + selectedLines.length} of ${allLines.length}${paginated ? ' (partial snapshot; request another range for more lines)' : ' (complete snapshot)'}\n\n${selectedLines.join('\n')}`,
-    };
-  }
-
-  getActiveEditorContext(): ToolResult {
-    const editor = vscode.window.activeTextEditor;
-    if (!editor) return { content: 'No active text editor.' };
-    if (!vscode.workspace.getWorkspaceFolder(editor.document.uri)) {
-      return { content: 'The active editor is outside the opened workspace.' };
-    }
-    const relativePath = vscode.workspace.asRelativePath(editor.document.uri, false);
-    if (isSensitivePath(relativePath)) {
-      return {
-        content: 'The active file appears to contain secrets and is blocked from agent context.',
-      };
-    }
-    const selection = editor.selection;
-    if (!selection.isEmpty) {
-      const selected = editor.document.getText(selection).slice(0, 30_000);
-      return {
-        content: `Active file: ${relativePath}\nSelected lines: ${selection.start.line + 1}-${selection.end.line + 1}\n\n${selected}`,
-      };
-    }
-    const content = editor.document.getText();
-    return {
-      content: `Active file: ${relativePath}\n\n${content.slice(0, 60_000)}${content.length > 60_000 ? '\n[File context truncated at 60 KB]' : ''}`,
-    };
-  }
-
-  async searchWorkspace(
-    query: string,
-    glob?: string,
-    rawLimit?: number,
-    rawOffset?: number
-  ): Promise<ToolResult> {
-    const needle = query?.trim();
-    if (!needle) throw new Error('Search query is empty.');
-
-    const limit = Math.min(Math.max(Number(rawLimit) || 30, 1), MAX_SEARCH_RESULT_LIMIT);
-    const offset = Math.max(0, Math.min(Number(rawOffset) || 0, 100_000));
-    const include = glob?.trim() ? glob : '**/*';
-    const files = await vscode.workspace.findFiles(include, EXCLUDES, MAX_SEARCH_FILES);
-    const results: string[] = [];
-    const normalizedNeedle = needle.toLocaleLowerCase();
-
-    let scannedBytes = 0;
-    let scannedFiles = 0;
-    let skippedLargeFiles = 0;
-
-    for (const uri of files) {
-      if (results.length >= offset + limit || scannedBytes >= MAX_SEARCH_TOTAL_BYTES) break;
-
-      const relativePath = vscode.workspace.asRelativePath(uri, false);
-      if (isSensitivePath(relativePath)) continue;
-
-      try {
-        const stat = await vscode.workspace.fs.stat(uri);
-        if (
-          stat.size > MAX_SEARCH_FILE_BYTES ||
-          scannedBytes + stat.size > MAX_SEARCH_TOTAL_BYTES
-        ) {
-          skippedLargeFiles++;
-          continue;
-        }
-
-        const bytes = await vscode.workspace.fs.readFile(uri);
-        scannedBytes += bytes.byteLength;
-        scannedFiles++;
-        if (bytes.includes(0)) continue;
-
-        const contents = Buffer.from(bytes).toString('utf8');
-        const lines = contents.split(/\r?\n/);
-        for (let index = 0; index < lines.length && results.length < offset + limit; index++) {
-          const line = lines[index];
-          if (line.toLocaleLowerCase().includes(normalizedNeedle)) {
-            results.push(`${relativePath}:${index + 1}: ${line.trim().slice(0, 260)}`);
-          }
-        }
-      } catch (error: unknown) {
-        this.logger?.write({
-          level: 'warn',
-          event: 'workspace.search_file_skipped',
-          details: {
-            path: relativePath,
-            reason: error instanceof Error ? error.message : String(error),
-          },
-        });
-      }
-    }
-
-    const pageResults = results.slice(offset, offset + limit);
-    const fileLimitReached = files.length >= MAX_SEARCH_FILES;
-    const byteLimitReached = scannedBytes >= MAX_SEARCH_TOTAL_BYTES;
-    const scanMayBeIncomplete = fileLimitReached || byteLimitReached || skippedLargeFiles > 0;
-    if (!pageResults.length) {
-      const incompleteNote = scanMayBeIncomplete
-        ? ` Search was incomplete: scanned ${scannedFiles} readable files (${Math.round(scannedBytes / (1024 * 1024))} MB) and reached a safety limit. Increase the search scope or narrow the file glob; absence of a result is not conclusive.`
-        : '';
-      const skippedNote = skippedLargeFiles
-        ? ` ${skippedLargeFiles} files larger than the per-file or remaining byte budget were skipped.`
-        : '';
-      return { content: `No matches found in the scanned files.${incompleteNote}${skippedNote}` };
-    }
-
-    const notes: string[] = [];
-    if (results.length >= offset + limit)
-      notes.push(
-        `Result page: ${offset + 1}-${offset + pageResults.length}; use offset for the next page.`
-      );
-    if (fileLimitReached)
-      notes.push(
-        `File scan reached its ${MAX_SEARCH_FILES.toLocaleString()}-file safety limit; results may be incomplete.`
-      );
-    if (byteLimitReached)
-      notes.push(
-        `Read budget reached ${Math.round(MAX_SEARCH_TOTAL_BYTES / (1024 * 1024))} MB; results may be incomplete.`
-      );
-    if (skippedLargeFiles) notes.push(`${skippedLargeFiles} large files skipped.`);
-    return {
-      content: notes.length
-        ? `${pageResults.join('\n')}\n\n[${notes.join(' ')}]`
-        : pageResults.join('\n'),
-    };
-  }
-
-  async proposeFileEdit(
-    relativePath: string,
-    edits: TextPatch[] | undefined,
-    createContent: string | undefined,
-    summary: string,
-    signal?: AbortSignal
-  ): Promise<ToolResult> {
-    if (isSensitivePath(relativePath)) {
-      throw new Error('Editing environment files, private keys, and secret files is blocked.');
-    }
-    const root = vscode.workspace.workspaceFolders?.[0]?.uri;
-    if (!root) throw new Error('No workspace folder is open.');
-    if (!vscode.workspace.isTrusted) {
-      throw new Error(
-        'File editing is disabled in an untrusted workspace. Trust this workspace first.'
-      );
-    }
-
-    const uri = safeUri(relativePath, root);
-    await assertPathInsideWorkspace(uri, root);
-    let exists = false;
-    try {
-      const stat = await vscode.workspace.fs.stat(uri);
-      if (stat.type & vscode.FileType.Directory)
-        throw new Error('The requested path is a directory, not a file.');
-      exists = true;
-    } catch (error: unknown) {
-      if (!isFileNotFound(error)) throw error;
-    }
-
-    if (!exists) {
-      if (typeof createContent !== 'string') {
-        throw new Error(
-          `File ${relativePath} does not exist. Use createContent only to create a new file.`
-        );
-      }
-      // If a provider sent both operations, the actual filesystem state is
-      // authoritative: a missing path is a create operation; edit anchors are ignored.
-      if (
-        createContent.length > MAX_CREATE_CONTENT_CHARS ||
-        Buffer.byteLength(createContent, 'utf8') > MAX_FILE_EDIT_BYTES ||
-        createContent.includes('\0')
-      ) {
-        throw new Error('New file content exceeds the 50 MB limit or contains binary data.');
-      }
-      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const decision = await this.requestApproval(
-        {
-          id,
-          kind: 'file',
-          title: `Create ${relativePath}`,
-          summary: summary || 'New file proposed by Nemotron',
-          path: relativePath,
-          oldPreview: '(new file)',
-          newPreview: createContent.slice(0, 12_000),
-          diff: createUnifiedDiff('', createContent),
-          patchCount: 1,
-        },
-        signal
-      );
-      if (decision === 'cancel' && signal?.aborted)
-        throw new Error('Request cancelled while waiting for file-creation approval.');
-      if (decision === 'cancel') {
-        return {
-          content: `User cancelled the creation of ${relativePath}. Do not retry the same change.`,
-          status: 'cancelled',
-        };
-      }
-      if (signal?.aborted)
-        throw new Error('Request cancelled before the approved file creation could be applied.');
-      let createdByAgent = false;
-      try {
-        this.reportProgress({
-          id,
-          path: relativePath,
-          stage: 'preparing',
-          current: 0,
-          total: 1,
-          message: 'Preparing new file…',
-        });
-        await new Promise((resolve) => setTimeout(resolve, 45));
-        if (signal?.aborted)
-          throw new Error('Request cancelled before the new file could be written.');
-        await assertPathInsideWorkspace(uri, root);
-        try {
-          await vscode.workspace.fs.stat(uri);
-          throw new Error(
-            `The file ${relativePath} was created while approval was pending. Nothing was overwritten.`
-          );
-        } catch (error: unknown) {
-          if (!isFileNotFound(error)) throw error;
-        }
-        this.reportProgress({
-          id,
-          path: relativePath,
-          stage: 'applying',
-          current: 1,
-          total: 1,
-          message: 'Writing approved new file…',
-        });
-        await vscode.workspace.fs.createDirectory(vscode.Uri.file(path.dirname(uri.fsPath)));
-        await vscode.workspace.fs.writeFile(uri, Buffer.from(createContent, 'utf8'));
-        createdByAgent = true;
-        this.reportProgress({
-          id,
-          path: relativePath,
-          stage: 'verifying',
-          current: 1,
-          total: 1,
-          message: 'Verifying saved file…',
-        });
-        const saved = new TextDecoder('utf-8').decode(await vscode.workspace.fs.readFile(uri));
-        if (saved !== createContent)
-          throw new Error(
-            `Verification failed for ${relativePath}. The file was written but does not match the approved content.`
-          );
-        const document = await vscode.workspace.openTextDocument(uri);
-        try {
-          await vscode.window.showTextDocument(document, { preview: false, preserveFocus: true });
-        } catch (error: unknown) {
-          this.logger?.write({
-            level: 'warn',
-            event: 'workspace.open_created_file_failed',
-            details: {
-              path: relativePath,
-              reason: error instanceof Error ? error.message : String(error),
-            },
-          });
-        }
-        this.reportProgress({
-          id,
-          path: relativePath,
-          stage: 'completed',
-          current: 1,
-          total: 1,
-          message: 'New file saved and verified.',
-        });
-        return { content: `Successfully created and verified ${relativePath}.` };
-      } catch (error: unknown) {
-        // Remove a partially created file only when it still exactly matches our own payload.
-        if (createdByAgent) {
-          try {
-            const current = new TextDecoder('utf-8').decode(
-              await vscode.workspace.fs.readFile(uri)
-            );
-            if (current === createContent) await vscode.workspace.fs.delete(uri);
-          } catch {
-            /* No created file to compensate, or it has changed since creation. */
-          }
-        }
-        this.logger?.write({
-          level: 'error',
-          event: 'workspace.file_create_failed',
-          details: {
-            path: relativePath,
-            reason: error instanceof Error ? error.message : String(error),
-          },
-        });
-        this.reportProgress({
-          id,
-          path: relativePath,
-          stage: 'failed',
-          current: 0,
-          total: 1,
-          message: error instanceof Error ? error.message : String(error),
-        });
-        throw error;
-      }
-    }
-
-    // For an existing path, targeted edits take precedence if a provider
-    // accidentally included createContent as an extra operation field.
-    if (!Array.isArray(edits) || edits.length === 0) {
-      throw new Error(
-        'Full-file content replacement is blocked. Use edits: [{ oldText, newText }] with exact unique snippets.'
-      );
-    }
-
-    const document = await vscode.workspace.openTextDocument(uri);
-    // Patch the live VS Code document snapshot so unsaved user edits are preserved.
-    // Approval preview and stale checks are based on this exact in-memory version.
-    const wasDirtyAtProposal = document.isDirty;
-    const originalText = document.getText();
-    const originalDiskBytes = Buffer.from(await vscode.workspace.fs.readFile(uri));
-    const originalVersion = document.version;
-    if (Buffer.byteLength(originalText, 'utf8') > MAX_FILE_REPLACE_BYTES) {
-      throw new Error('Refusing to edit a file larger than 50 MB.');
-    }
-    if (originalText.includes('\0')) throw new Error('Refusing to edit a binary file.');
-
-    let patchResult: ReturnType<typeof applyExactTextPatches>;
-    try {
-      patchResult = applyExactTextPatches(originalText, edits);
-    } catch (error: unknown) {
-      // An unmatched or ambiguous anchor is almost always a stale read or a
-      // hallucinated snippet. Append the freshness diagnosis so the model can
-      // recover on the next attempt instead of retrying the same payload.
-      if (error instanceof Error && !/ambiguous/i.test(error.message))
-        throw new Error(
-          `${error.message}${this.fileEditFreshnessHint(relativePath, originalText)}`
-        );
-      throw error;
-    }
-    if (Buffer.byteLength(patchResult.text, 'utf8') > MAX_FILE_EDIT_BYTES) {
-      throw new Error(
-        'The resulting file would exceed the 50 MB edit limit. Split the change into smaller files.'
-      );
-    }
-    const preview = createPatchPreview(patchResult.patches);
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const decision = await this.requestApproval(
-      {
-        id,
-        kind: 'file',
-        title: `Apply ${patchResult.patches.length} targeted edit${patchResult.patches.length === 1 ? '' : 's'} to ${relativePath}`,
-        summary:
-          (summary ||
-            'Targeted patch proposed by Nemotron. Unmatched file content will remain untouched.') +
-          (wasDirtyAtProposal
-            ? ' Existing unsaved editor changes are preserved and will also be saved when this approved patch is applied.'
-            : ''),
-        path: relativePath,
-        oldPreview: preview.oldPreview,
-        newPreview: preview.newPreview,
-        diff: createUnifiedDiff(preview.oldPreview, preview.newPreview),
-        patchCount: patchResult.patches.length,
-      },
-      signal
-    );
-    if (decision === 'cancel' && signal?.aborted)
-      throw new Error('Request cancelled while waiting for patch approval.');
-    if (decision === 'cancel') {
-      return {
-        content: `User cancelled the targeted patch for ${relativePath}. Do not retry the same change.`,
-        status: 'cancelled',
-      };
-    }
-    if (signal?.aborted)
-      throw new Error('Request cancelled before the approved patch could be applied.');
-
-    const progress = (stage: EditProgress['stage'], current: number, message: string) =>
-      this.reportProgress({
-        id,
-        path: relativePath,
-        stage,
-        current,
-        total: patchResult.patches.length,
-        message,
-      });
-
-    try {
-      progress('preparing', 0, 'Rechecking the file before applying the approved patch…');
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      if (signal?.aborted)
-        throw new Error('Request cancelled before the approved patch could be applied.');
-      await assertPathInsideWorkspace(uri, root);
-      if (document.version !== originalVersion || document.getText() !== originalText) {
-        throw new Error(
-          'The file changed while approval was pending. Nothing was applied. Read the latest file and propose a fresh patch.'
-        );
-      }
-      const currentDiskBytes = Buffer.from(await vscode.workspace.fs.readFile(uri));
-      const currentDiskText = new TextDecoder('utf-8').decode(currentDiskBytes);
-      const originalDiskText = new TextDecoder('utf-8').decode(originalDiskBytes);
-      const diskChanged = wasDirtyAtProposal
-        ? currentDiskText !== originalDiskText && currentDiskText !== originalText
-        : !currentDiskBytes.equals(originalDiskBytes);
-      if (diskChanged) {
-        throw new Error(
-          'The file changed on disk while approval was pending. Nothing was applied. Read the latest file and propose a fresh patch.'
-        );
-      }
-
-      for (let index = 0; index < patchResult.patches.length; index++) {
-        progress(
-          'staging',
-          index + 1,
-          `Staging targeted change ${index + 1} of ${patchResult.patches.length}…`
-        );
-        await new Promise((resolve) => setTimeout(resolve, 55));
-      }
-
-      // All replacements are resolved against the same immutable document version.
-      // VS Code applies this single WorkspaceEdit as one atomic undoable editor operation.
-      progress('applying', patchResult.patches.length, 'Applying the approved patch atomically…');
-      const workspaceEdit = new vscode.WorkspaceEdit();
-      for (const patch of patchResult.patches) {
-        const start = document.positionAt(patch.start);
-        const end = document.positionAt(patch.end);
-        workspaceEdit.replace(uri, new vscode.Range(start, end), patch.newText);
-      }
-      const applied = await vscode.workspace.applyEdit(workspaceEdit);
-      if (!applied)
-        throw new Error('VS Code could not apply the approved patch. The file was not changed.');
-
-      progress('saving', patchResult.patches.length, 'Saving the updated file…');
-      const saved = await document.save();
-      if (!saved) {
-        // Compensate in the editor only if it still contains exactly our approved result.
-        // This preserves the original unsaved snapshot when the user had dirty changes.
-        if (document.getText() === patchResult.text) {
-          const rollback = new vscode.WorkspaceEdit();
-          rollback.replace(
-            uri,
-            new vscode.Range(
-              document.positionAt(0),
-              document.positionAt(document.getText().length)
-            ),
-            originalText
-          );
-          await vscode.workspace.applyEdit(rollback);
-        }
-        throw new Error(
-          'VS Code could not save the approved patch. The editor was restored to its pre-edit snapshot when safe; review and save manually if the document was already dirty.'
-        );
-      }
-
-      progress(
-        'verifying',
-        patchResult.patches.length,
-        'Verifying the saved file against the approved result…'
-      );
-      const diskText = new TextDecoder('utf-8').decode(await vscode.workspace.fs.readFile(uri));
-      if (diskText !== patchResult.text || document.getText() !== patchResult.text) {
-        throw new Error(
-          'Post-save verification did not match the approved patch. The editor contents were preserved; inspect the file before continuing.'
-        );
-      }
-
-      try {
-        await vscode.window.showTextDocument(document, { preview: false, preserveFocus: true });
-      } catch (error: unknown) {
-        this.logger?.write({
-          level: 'warn',
-          event: 'workspace.open_edited_file_failed',
-          details: {
-            path: relativePath,
-            reason: error instanceof Error ? error.message : String(error),
-          },
-        });
-      }
-      progress(
-        'completed',
-        patchResult.patches.length,
-        `Saved and verified ${patchResult.patches.length} targeted change${patchResult.patches.length === 1 ? '' : 's'}.`
-      );
-      // The saved buffer now equals the patched text; refresh the snapshot so a
-      // follow-up edit against the new contents is not falsely flagged as stale.
-      this.rememberReadSnapshot(relativePath, patchResult.text);
-      return {
-        content: `Successfully applied and verified ${patchResult.patches.length} targeted edit${patchResult.patches.length === 1 ? '' : 's'} in ${relativePath}. All text outside the approved exact-match sections was preserved.`,
-      };
-    } catch (error: unknown) {
-      this.logger?.write({
-        level: 'error',
-        event: 'workspace.file_edit_failed',
-        details: {
-          path: relativePath,
-          reason: error instanceof Error ? error.message : String(error),
-        },
-      });
-      progress('failed', 0, error instanceof Error ? error.message : String(error));
-      throw error;
-    }
-  }
-
   private requestApproval(
     payload: Parameters<AskApproval>[0],
     signal?: AbortSignal
   ): Promise<ApprovalDecision> {
     if (signal?.aborted) return Promise.resolve('cancel');
-    // Auto mode is the user's explicit full-permission choice: bypass every
-    // approval card, while retaining workspace trust, path validation, secret
-    // protections, command validation, and destructive-operation safeguards.
     if (this.isAutoMode()) return Promise.resolve('allowOnce');
     return this.askApproval(payload, signal);
-  }
-
-  private reportProgress(progress: EditProgress): void {
-    this.onEditProgress?.(progress);
   }
 
   async runCommand(
@@ -1752,47 +1065,6 @@ export class ToolRegistry {
       };
     }
   }
-}
-
-function isFileNotFound(error: unknown): boolean {
-  const e = error as { code?: string; name?: string; message?: string } | undefined;
-  const message = String(e?.message || '');
-  return (
-    e?.code === 'FileNotFound' ||
-    e?.code === 'ENOENT' ||
-    e?.name === 'FileNotFound' ||
-    /FileNotFound|ENOENT|no such file or directory/i.test(message)
-  );
-}
-
-function createUnifiedDiff(oldText: string, newText: string): string {
-  const oldLines = oldText.split(/\r?\n/);
-  const newLines = newText.split(/\r?\n/);
-  const max = 160;
-  const a = oldLines.slice(0, max);
-  const b = newLines.slice(0, max);
-  // A compact LCS diff is sufficient for approval previews; actual edits still
-  // use the already-validated exact anchors and are not computed from this view.
-  const dp: number[][] = Array.from({ length: a.length + 1 }, () => Array(b.length + 1).fill(0));
-  for (let i = a.length - 1; i >= 0; i--)
-    for (let j = b.length - 1; j >= 0; j--) {
-      dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
-    }
-  const rows: Array<{ kind: 'add' | 'remove' | 'same'; text: string }> = [];
-  let i = 0,
-    j = 0;
-  while (i < a.length || j < b.length) {
-    if (i < a.length && j < b.length && a[i] === b[j])
-      (rows.push({ kind: 'same', text: a[i++] }), j++);
-    else if (j < b.length && (i === a.length || dp[i][j + 1] >= dp[i + 1][j]))
-      rows.push({ kind: 'add', text: b[j++] });
-    else rows.push({ kind: 'remove', text: a[i++] });
-  }
-  const output = rows.map(
-    (row) => `${row.kind === 'add' ? '+' : row.kind === 'remove' ? '-' : ' '} ${row.text}`
-  );
-  if (oldLines.length > max || newLines.length > max) output.push('… diff preview truncated …');
-  return output.join('\n');
 }
 
 interface CommandErrorDetails {

@@ -9,43 +9,55 @@ export class PathSecurityError extends Error {
   }
 }
 
+const SENSITIVE_DIRS = new Set(['.ssh', '.aws', '.gnupg', '.kube']);
+const SENSITIVE_NAMES = new Set([
+  '.env',
+  '.npmrc',
+  '.netrc',
+  '.pypirc',
+  '.git-credentials',
+  'credentials',
+  'credentials.json',
+  'secrets.json',
+  '.secrets',
+  'id_rsa',
+  'id_ed25519',
+  'id_ecdsa',
+  'id_dsa',
+]);
+const SENSITIVE_EXTENSIONS = ['.pem', '.key', '.p12', '.pfx', '.p8', '.ppk', '.jks', '.keystore'];
+
 export function isSensitivePath(relativePath: string): boolean {
   const normalized = relativePath.replace(/\\/g, '/').toLowerCase();
-  const parts = normalized.split('/');
+  const parts = normalized.split('/').filter(Boolean);
   const name = parts[parts.length - 1] || '';
   return (
-    parts.some((part) => ['.ssh', '.aws', '.gnupg'].includes(part)) ||
-    name === '.env' ||
+    parts.some((part) => SENSITIVE_DIRS.has(part)) ||
+    SENSITIVE_NAMES.has(name) ||
     name.startsWith('.env.') ||
-    name === '.npmrc' ||
-    name === '.netrc' ||
-    name === 'credentials' ||
-    name === 'id_rsa' ||
-    name === 'id_ed25519' ||
-    name.endsWith('.pem') ||
-    name.endsWith('.key') ||
-    name.endsWith('.p12') ||
-    name.endsWith('.pfx') ||
-    name.endsWith('.p8') ||
-    name === 'secrets.json' ||
-    name === '.secrets' ||
-    name === 'credentials.json'
+    SENSITIVE_EXTENSIONS.some((ext) => name.endsWith(ext))
   );
 }
 
-export function safeUri(relativePath: string, workspaceRoot: vscode.Uri): vscode.Uri {
+/** Normalize a workspace-relative path and reject absolute paths, null bytes, or traversal. */
+export function normalizeRelativePath(relativePath: string): string {
   if (typeof relativePath !== 'string' || !relativePath.trim()) {
     throw new PathSecurityError('A relative file path is required.');
   }
+  if (relativePath.includes('\0')) {
+    throw new PathSecurityError('Path contains a null byte.');
+  }
+  const trimmed = relativePath.trim();
   if (
-    path.isAbsolute(relativePath) ||
-    relativePath.startsWith('\\\\') ||
-    /^[a-zA-Z]:/.test(relativePath)
+    path.isAbsolute(trimmed) ||
+    trimmed.startsWith('\\\\') ||
+    trimmed.startsWith('//') ||
+    /^[a-zA-Z]:/.test(trimmed)
   ) {
     throw new PathSecurityError('Absolute paths are not allowed.');
   }
-  const portable = relativePath.replace(/\\/g, '/');
-  const normalized = path.posix.normalize(portable).replace(/^\.\//, '');
+  const portable = trimmed.replace(/\\/g, '/');
+  const normalized = path.posix.normalize(portable).replace(/^\.\//, '').replace(/\/+$/, '');
   if (
     !normalized ||
     normalized === '.' ||
@@ -56,22 +68,91 @@ export function safeUri(relativePath: string, workspaceRoot: vscode.Uri): vscode
   ) {
     throw new PathSecurityError('Path traversal is not allowed.');
   }
+  return normalized;
+}
+
+export function safeUri(relativePath: string, workspaceRoot: vscode.Uri): vscode.Uri {
+  const normalized = normalizeRelativePath(relativePath);
   return vscode.Uri.joinPath(workspaceRoot, normalized);
 }
 
-export async function assertPathInsideWorkspace(
+export interface ResolvedWorkspaceTarget {
+  folder: vscode.WorkspaceFolder;
+  uri: vscode.Uri;
+  relativeToFolder: string;
+  displayPath: string;
+}
+
+/**
+ * Resolve a workspace-relative path across single-root or multi-root workspaces.
+ * In multi-root workspaces, a leading `<folderName>/` segment selects that folder
+ * (matching `vscode.workspace.asRelativePath(uri, false)`).
+ */
+export function resolveWorkspaceTarget(
+  relativePath: string,
+  folders: readonly vscode.WorkspaceFolder[] | undefined = vscode.workspace.workspaceFolders
+): ResolvedWorkspaceTarget {
+  if (!folders?.length) {
+    throw new PathSecurityError('No workspace folder is open.');
+  }
+  const normalized = normalizeRelativePath(relativePath);
+  if (folders.length === 1) {
+    const folder = folders[0];
+    return {
+      folder,
+      uri: vscode.Uri.joinPath(folder.uri, normalized),
+      relativeToFolder: normalized,
+      displayPath: normalized,
+    };
+  }
+
+  const slash = normalized.indexOf('/');
+  const firstSegment = slash >= 0 ? normalized.slice(0, slash) : normalized;
+  const rest = slash >= 0 ? normalized.slice(slash + 1) : '';
+  const matchFolder = folders.find((folder) =>
+    process.platform === 'win32'
+      ? folder.name.toLowerCase() === firstSegment.toLowerCase()
+      : folder.name === firstSegment
+  );
+  if (matchFolder && rest) {
+    return {
+      folder: matchFolder,
+      uri: vscode.Uri.joinPath(matchFolder.uri, rest),
+      relativeToFolder: rest,
+      displayPath: `${matchFolder.name}/${rest}`,
+    };
+  }
+
+  const defaultFolder = folders[0];
+  return {
+    folder: defaultFolder,
+    uri: vscode.Uri.joinPath(defaultFolder.uri, normalized),
+    relativeToFolder: normalized,
+    displayPath: `${defaultFolder.name}/${normalized}`,
+  };
+}
+
+function isInsideRoot(rootPath: string, targetPath: string): boolean {
+  const normalizedRoot = process.platform === 'win32' ? rootPath.toLowerCase() : rootPath;
+  const normalizedTarget = process.platform === 'win32' ? targetPath.toLowerCase() : targetPath;
+  const relative = path.relative(normalizedRoot, normalizedTarget);
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+}
+
+/** Verify symlink-resolved real path stays inside `workspaceRoot` and return resolved paths. */
+export async function resolveInsideWorkspace(
   uri: vscode.Uri,
   workspaceRoot: vscode.Uri
-): Promise<void> {
-  const root = await realpath(workspaceRoot.fsPath);
+): Promise<{ rootRealPath: string; targetRealPath: string; relativeRealPath: string }> {
+  const rootRealPath = await realpath(workspaceRoot.fsPath);
   let cursor = uri.fsPath;
   const missing: string[] = [];
-  let resolved = '';
+  let targetRealPath = '';
   let done = false;
   while (!done) {
     try {
       const existing = await realpath(cursor);
-      resolved = path.join(existing, ...missing);
+      targetRealPath = path.join(existing, ...missing);
       done = true;
     } catch {
       const parent = path.dirname(cursor);
@@ -80,9 +161,33 @@ export async function assertPathInsideWorkspace(
       cursor = parent;
     }
   }
-  const relative = path.relative(root, resolved);
-  if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+  if (!isInsideRoot(rootRealPath, targetRealPath)) {
     throw new PathSecurityError('The requested path resolves outside the opened workspace.');
+  }
+  const relativeRealPath = path.relative(rootRealPath, targetRealPath).replace(/\\/g, '/');
+  return { rootRealPath, targetRealPath, relativeRealPath };
+}
+
+export async function assertPathInsideWorkspace(
+  uri: vscode.Uri,
+  workspaceRoot: vscode.Uri
+): Promise<void> {
+  await resolveInsideWorkspace(uri, workspaceRoot);
+}
+
+/** Verify both workspace containment and sensitive-path protection (including symlink targets). */
+export async function assertSafeWorkspacePath(
+  uri: vscode.Uri,
+  workspaceRoot: vscode.Uri,
+  requestedRelativePath: string,
+  blockedMessage = 'Access to environment files, private keys, and secret files is blocked.'
+): Promise<void> {
+  if (isSensitivePath(requestedRelativePath)) {
+    throw new PathSecurityError(blockedMessage);
+  }
+  const { relativeRealPath } = await resolveInsideWorkspace(uri, workspaceRoot);
+  if (relativeRealPath && isSensitivePath(relativeRealPath)) {
+    throw new PathSecurityError(blockedMessage);
   }
 }
 
