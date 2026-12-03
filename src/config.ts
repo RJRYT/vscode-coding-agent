@@ -20,7 +20,7 @@ export const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_SEARCH_TOTAL_BYTES = 100 * 1024 * 1024;
 export const MAX_SEARCH_FILES = 10_000;
 export const MAX_SEARCH_RESULT_LIMIT = 200;
-export const COMMAND_TIMEOUT_MS = 0; // No automatic timeout; the user can stop the active request.
+export const COMMAND_TIMEOUT_MS = 300_000; // 5 minute default timeout; the user can still stop the active request.
 export const COMMAND_MAX_BUFFER = 10 * 1024 * 1024;
 export const APPROVAL_TIMEOUT_MS = 5 * 60_000;
 
@@ -55,12 +55,14 @@ export interface PersonalizationConfig {
 
 export function getNemotronAgentConfig(): NemotronAgentConfig {
   const config = vscode.workspace.getConfiguration('nemotronAgent');
+  const maxTokens = Math.max(128, config.get<number>('maxTokens', MAX_TOKENS_DEFAULT));
+  const maxToolRounds = Math.max(1, config.get<number>('maxToolRounds', MAX_TOOL_ROUNDS_DEFAULT));
   return {
     model: config.get<string>('model', MODEL_DEFAULT),
     baseUrl: config.get<string>('baseUrl', BASE_URL_DEFAULT).replace(/\/$/, ''),
-    maxTokens: config.get<number>('maxTokens', MAX_TOKENS_DEFAULT),
+    maxTokens,
     reasoning: config.get<boolean>('reasoning', REASONING_DEFAULT),
-    maxToolRounds: config.get<number>('maxToolRounds', MAX_TOOL_ROUNDS_DEFAULT),
+    maxToolRounds,
     persona: config.get<string>('persona', DEFAULT_PERSONA),
     tone: config.get<string>('tone', ''),
     expertise: config.get<string[]>('expertise', []),

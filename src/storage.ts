@@ -129,6 +129,7 @@ export class ChatStore {
         chats.length = MAX_CHATS;
       }
     }
+    this.cache.set(workspaceId, chats);
     this.persistChats(workspaceId, chats);
   }
 

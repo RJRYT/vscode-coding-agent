@@ -291,15 +291,10 @@ function unescapeStructuralJsonQuotes(input: string): string {
     }
     if (char === '\\' && input[index + 1] === '"') {
       const next = input[index + 2];
-      const isStructuralClosingQuote =
-        inString &&
-        (next === ':' ||
-          next === ',' ||
-          next === '}' ||
-          next === ']' ||
-          next === undefined ||
-          /\s/.test(next));
-      if (!inString || isStructuralClosingQuote) {
+      // Only unwrap escaped quotes that are outside a JSON string value.
+      // Inside a string value, \" is a legitimate escaped quote and must be
+      // preserved (e.g. code containing \": or \", inside a string).
+      if (!inString) {
         output += '"';
         inString = !inString;
         index++;

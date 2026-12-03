@@ -129,8 +129,9 @@ function globToRegExp(pattern: string): RegExp {
   return new RegExp(`^(?:${alts.join('|')})$`);
 }
 
-function normalizeSnapshotKey(displayPath: string): string {
-  return displayPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+function normalizeSnapshotKey(displayPath: string, folderUri?: string): string {
+  const normalized = displayPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+  return folderUri ? `${folderUri}|${normalized}` : normalized;
 }
 
 /**
@@ -153,8 +154,8 @@ export class FileManager {
     return createHash('sha256').update(text).digest('hex');
   }
 
-  private rememberReadSnapshot(displayPath: string, text: string): void {
-    const key = normalizeSnapshotKey(displayPath);
+  private rememberReadSnapshot(displayPath: string, text: string, folderUri?: string): void {
+    const key = normalizeSnapshotKey(displayPath, folderUri);
     if (this.readSnapshots.size >= 200) {
       const oldest = this.readSnapshots.keys().next().value;
       if (oldest !== undefined) this.readSnapshots.delete(oldest);
@@ -163,8 +164,8 @@ export class FileManager {
     this.readSnapshots.set(key, this.hashText(text));
   }
 
-  private forgetReadSnapshot(displayPath: string, recursive = false): void {
-    const key = normalizeSnapshotKey(displayPath);
+  private forgetReadSnapshot(displayPath: string, recursive = false, folderUri?: string): void {
+    const key = normalizeSnapshotKey(displayPath, folderUri);
     if (!recursive) {
       this.readSnapshots.delete(key);
       return;
@@ -177,8 +178,8 @@ export class FileManager {
     }
   }
 
-  private fileEditFreshnessHint(displayPath: string, currentText: string): string {
-    const key = normalizeSnapshotKey(displayPath);
+  private fileEditFreshnessHint(displayPath: string, currentText: string, folderUri?: string): string {
+    const key = normalizeSnapshotKey(displayPath, folderUri);
     const lastReadHash = this.readSnapshots.get(key);
     if (lastReadHash === undefined) {
       return ` No read_file snapshot was recorded for ${displayPath} in this session. Call read_file on this exact path first, then rebuild every oldText anchor from its current contents.`;
@@ -310,7 +311,7 @@ export class FileManager {
   private async loadTextSnapshot(
     relativePath: string
   ): Promise<
-    | { ok: true; text: string; sourceLabel: string; displayPath: string }
+    | { ok: true; text: string; sourceLabel: string; displayPath: string; folderUri: string }
     | { ok: false; result: ToolResult }
   > {
     const folders = this.requireFolders();
@@ -344,6 +345,7 @@ export class FileManager {
           ? 'live editor buffer; includes unsaved changes'
           : 'open editor buffer',
         displayPath: resolved.displayPath,
+        folderUri: resolved.folder.uri.toString(),
       };
     }
 
@@ -394,6 +396,7 @@ export class FileManager {
       text,
       sourceLabel: 'disk snapshot',
       displayPath: resolved.displayPath,
+      folderUri: resolved.folder.uri.toString(),
     };
   }
 
@@ -404,9 +407,10 @@ export class FileManager {
     rawLimit?: number,
     rawOffset?: number,
     options?: ReadFileOptions,
-    charBudget = MAX_READ_OUTPUT_CHARS
+    charBudget = MAX_READ_OUTPUT_CHARS,
+    folderUri?: string
   ): ToolResult {
-    this.rememberReadSnapshot(displayPath, text);
+    this.rememberReadSnapshot(displayPath, text, folderUri);
     const allLines = text.split(/\r?\n/);
 
     let offset = 0;
@@ -486,7 +490,9 @@ export class FileManager {
       loaded.sourceLabel,
       rawLimit,
       rawOffset,
-      options
+      options,
+      undefined,
+      loaded.folderUri
     );
   }
 
@@ -521,7 +527,8 @@ export class FileManager {
           undefined,
           undefined,
           undefined,
-          budget
+          budget,
+          loaded.folderUri
         );
         sections.push(formatted.content);
         remainingBudget -= formatted.content.length;
@@ -544,6 +551,8 @@ export class FileManager {
     const relativePath = vscode.workspace
       .asRelativePath(editor.document.uri, false)
       .replace(/\\/g, '/');
+    const folder = vscode.workspace.getWorkspaceFolder(editor.document.uri);
+    const folderUri = folder?.uri.toString();
     if (isSensitivePath(relativePath)) {
       return {
         content: 'The active file appears to contain secrets and is blocked from agent context.',
@@ -557,7 +566,7 @@ export class FileManager {
       };
     }
     const content = editor.document.getText();
-    this.rememberReadSnapshot(relativePath, content);
+    this.rememberReadSnapshot(relativePath, content, folderUri);
     return {
       content: `Active file: ${relativePath}\nLanguage: ${editor.document.languageId}\nTotal lines: ${editor.document.lineCount}\nDirty: ${editor.document.isDirty}\n\n${content.slice(0, 60_000)}${content.length > 60_000 ? '\n[File context truncated at 60 KB]' : ''}`,
     };
@@ -871,7 +880,7 @@ export class FileManager {
     } catch (error: unknown) {
       if (error instanceof Error && !/ambiguous/i.test(error.message)) {
         throw new Error(
-          `${error.message}${this.fileEditFreshnessHint(resolved.displayPath, originalText)}`
+          `${error.message}${this.fileEditFreshnessHint(resolved.displayPath, originalText, resolved.folder.uri.toString())}`
         );
       }
       throw error;
@@ -1018,7 +1027,7 @@ export class FileManager {
         patchResult.patches.length,
         `Saved and verified ${patchResult.patches.length} targeted change${patchResult.patches.length === 1 ? '' : 's'}.`
       );
-      this.rememberReadSnapshot(resolved.displayPath, patchResult.text);
+      this.rememberReadSnapshot(resolved.displayPath, patchResult.text, resolved.folder.uri.toString());
       return {
         content: `Successfully applied and verified ${patchResult.patches.length} targeted edit${patchResult.patches.length === 1 ? '' : 's'} in ${resolved.displayPath}. All text outside the approved exact-match sections was preserved.`,
         status: 'success',
@@ -1164,7 +1173,7 @@ export class FileManager {
         total: 1,
         message: 'New file saved and verified.',
       });
-      this.rememberReadSnapshot(displayPath, createContent);
+      this.rememberReadSnapshot(displayPath, createContent, workspaceRoot.toString());
       return {
         content: `Successfully created and verified ${displayPath}.`,
         status: 'success',
@@ -1334,7 +1343,7 @@ export class FileManager {
       if (!isFileNotFound(error)) throw error;
     }
 
-    this.forgetReadSnapshot(resolved.displayPath);
+    this.forgetReadSnapshot(resolved.displayPath, false, resolved.folder.uri.toString());
     return {
       content: `Successfully deleted ${resolved.displayPath}${process.platform === 'win32' ? ' (trash behavior depends on the VS Code file-system provider)' : ''}.`,
       status: 'success',
@@ -1427,7 +1436,7 @@ export class FileManager {
       if (!isFileNotFound(error)) throw error;
     }
 
-    this.forgetReadSnapshot(resolved.displayPath, true);
+    this.forgetReadSnapshot(resolved.displayPath, true, resolved.folder.uri.toString());
     return {
       content: `Successfully deleted folder ${resolved.displayPath} (${inventory.files} files and ${inventory.directories} subfolders).`,
       status: 'success',

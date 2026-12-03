@@ -87,10 +87,10 @@ function decodeEscapedAnchor(value: string): string | undefined {
   for (let depth = 0; depth < 4; depth++) {
     let next = current
       .replace(/\\+"/g, '"')
+      .replace(/\\\\/g, '\\')
       .replace(/\\n/g, '\n')
       .replace(/\\r/g, '\r')
-      .replace(/\\t/g, '\t')
-      .replace(/\\\\/g, '\\');
+      .replace(/\\t/g, '\t');
     if (next === current && !current.includes('\\"')) {
       try {
         const wrapped = JSON.parse(`"${current.replace(/"/g, '\\"')}"`);

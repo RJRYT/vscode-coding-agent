@@ -212,7 +212,7 @@ export class AgentLoop {
     const seenCalls = new Map<string, string>();
 
     let appliedFileEdit = false;
-    for (let round = 0; round <= config.maxToolRounds; round++) {
+    for (let round = 0; round < config.maxToolRounds; round++) {
       if (signal.aborted) throw new Error('The operation was aborted.');
       const requestHistory = [...this.history];
       if (contextBlock) {
@@ -326,7 +326,7 @@ export class AgentLoop {
             /successfully (applied|created)/i.test(result)
           ) {
             appliedFileEdit = true;
-            seenCalls.clear(); // Workspace state changed; future calls must be reevaluated.
+            clearSeenCallsForTool(name); // Workspace state changed; future calls must be reevaluated.
             this.post({ type: 'status', text: 'Changes saved · checking the updated code…' });
           } else if (
             (name === 'create_folder' ||
@@ -335,7 +335,7 @@ export class AgentLoop {
               name === 'move_path') &&
             resultStatus === 'success'
           ) {
-            seenCalls.clear(); // Filesystem structure changed; future calls must be reevaluated.
+            clearSeenCallsForTool(name); // Filesystem structure changed; future calls must be reevaluated.
           } else if (
             name === 'git_manager' &&
             resultStatus === 'success' &&
@@ -355,12 +355,12 @@ export class AgentLoop {
               'worktree_list',
             ].includes(String((args as Record<string, unknown>).action))
           ) {
-            seenCalls.clear(); // Mutating Git actions can change working-tree/index state.
+            clearSeenCallsForTool(name); // Mutating Git actions can change working-tree/index state.
           } else if (
             name === 'run_terminal_command' &&
             result.startsWith('Command execution result: SUCCESS')
           ) {
-            seenCalls.clear(); // An approved command may have changed generated or workspace state.
+            clearSeenCallsForTool(name); // An approved command may have changed generated or workspace state.
           }
         } catch (error: unknown) {
           const errorMessage = error instanceof Error ? error.message : String(error);
@@ -415,6 +415,13 @@ export class AgentLoop {
       CODE_STYLE: config.codeStyle || 'follow project conventions',
       MEMORY: memoryLine,
     });
+  }
+}
+
+function clearSeenCallsForTool(toolName: string): void {
+  const prefix = `${toolName}:`;
+  for (const key of seenCalls.keys()) {
+    if (key.startsWith(prefix)) seenCalls.delete(key);
   }
 }
 
