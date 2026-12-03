@@ -326,7 +326,7 @@ export class AgentLoop {
             /successfully (applied|created)/i.test(result)
           ) {
             appliedFileEdit = true;
-            clearSeenCallsForTool(name); // Workspace state changed; future calls must be reevaluated.
+            clearSeenCallsForTool(seenCalls, name); // Workspace state changed; future calls must be reevaluated.
             this.post({ type: 'status', text: 'Changes saved · checking the updated code…' });
           } else if (
             (name === 'create_folder' ||
@@ -335,7 +335,7 @@ export class AgentLoop {
               name === 'move_path') &&
             resultStatus === 'success'
           ) {
-            clearSeenCallsForTool(name); // Filesystem structure changed; future calls must be reevaluated.
+            clearSeenCallsForTool(seenCalls, name); // Filesystem structure changed; future calls must be reevaluated.
           } else if (
             name === 'git_manager' &&
             resultStatus === 'success' &&
@@ -355,12 +355,12 @@ export class AgentLoop {
               'worktree_list',
             ].includes(String((args as Record<string, unknown>).action))
           ) {
-            clearSeenCallsForTool(name); // Mutating Git actions can change working-tree/index state.
+            clearSeenCallsForTool(seenCalls, name); // Mutating Git actions can change working-tree/index state.
           } else if (
             name === 'run_terminal_command' &&
             result.startsWith('Command execution result: SUCCESS')
           ) {
-            clearSeenCallsForTool(name); // An approved command may have changed generated or workspace state.
+            clearSeenCallsForTool(seenCalls, name); // An approved command may have changed generated or workspace state.
           }
         } catch (error: unknown) {
           const errorMessage = error instanceof Error ? error.message : String(error);
@@ -418,7 +418,7 @@ export class AgentLoop {
   }
 }
 
-function clearSeenCallsForTool(toolName: string): void {
+function clearSeenCallsForTool(seenCalls: Map<string, string>, toolName: string): void {
   const prefix = `${toolName}:`;
   for (const key of seenCalls.keys()) {
     if (key.startsWith(prefix)) seenCalls.delete(key);
