@@ -675,14 +675,13 @@ textarea {
   bottom: calc(100% + 4px);
   left: 0;
   background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: 6px;
   box-shadow: 0 -4px 12px rgba(0, 0, 0, 0.25);
   z-index: 50;
   min-width: 170px;
 }
 .contextMenuItem {
   padding: 6px 10px;
+  margin: 4px;
   font-size: 11px;
   color: var(--fg);
   cursor: pointer;

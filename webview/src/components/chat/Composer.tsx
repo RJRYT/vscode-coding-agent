@@ -50,6 +50,16 @@ const SLASH_COMMANDS: Array<{ command: string; label: string; prompt: string }> 
     label: 'Review code',
     prompt: 'Review this code for correctness, maintainability, performance, accessibility, and security. Prioritize actionable improvements.',
   },
+  {
+    command: '/commit-changes',
+    label: 'Commit changes',
+    prompt: 'Stage all changes and create a git commit with a descriptive message summarizing what was changed and why.',
+  },
+  {
+    command: '/commit-staged',
+    label: 'Commit staged changes',
+    prompt: 'Create a git commit with the currently staged changes. Use a descriptive commit message following conventional commit format.',
+  },
 ];
 
 function escapeHtml(value: string): string {
@@ -165,7 +175,18 @@ export function Composer() {
       });
     };
     window.addEventListener('nemotron:restorePrompt', restore);
-    return () => window.removeEventListener('nemotron:restorePrompt', restore);
+        const onDocumentMouseDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement;
+      const composer = document.querySelector('.composer');
+      if (!composer || composer.contains(target)) return;
+      setMenuOpen(false);
+      setSlashMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDocumentMouseDown);
+    return () => {
+      window.removeEventListener('nemotron:restorePrompt', restore);
+      document.removeEventListener('mousedown', onDocumentMouseDown);
+    };
   }, []);
 
   useEffect(() => {
@@ -323,7 +344,7 @@ export function Composer() {
           label="Add context"
           title="Add workspace context"
           aria-expanded={menuOpen}
-          onClick={() => setMenuOpen((open) => !open)}
+          onClick={() => { setSlashMenuOpen(false); setMenuOpen((open) => !open); }}
         >
           <Icon name="plus" size={14} />
         </IconButton>
@@ -332,7 +353,7 @@ export function Composer() {
           label="Slash commands"
           title="Slash commands"
           aria-expanded={slashMenuOpen}
-          onClick={() => setSlashMenuOpen((open) => !open)}
+          onClick={() => { setMenuOpen(false); setSlashMenuOpen((open) => !open); }}
         >
           <Icon name="list" size={14} />
         </IconButton>
@@ -412,8 +433,8 @@ export function Composer() {
               type="button"
               variant="ghost"
               className={`modeButton ${state.config.autoMode ? 'active' : ''}`}
-              title="Auto mode"
-              aria-label="Toggle Auto mode"
+              title={`Auto mode ${state.config.autoMode ? 'enabled' : 'disabled'}`}
+              aria-label={`Toggle Auto mode ${state.config.autoMode ? 'enabled' : 'disabled'}`}
               aria-pressed={!!state.config.autoMode}
               onClick={() => {
                 if (!state.config.autoMode) setConfirmAuto(true);
@@ -427,8 +448,8 @@ export function Composer() {
               type="button"
               variant="ghost"
               className={`modeButton ${state.config.reasoning ? 'active' : ''}`}
-              title="Thinking mode"
-              aria-label="Toggle thinking mode"
+              title={`Thinking mode ${state.config.reasoning ? 'enabled' : 'disabled'}`}
+              aria-label={`Toggle Thinking mode ${state.config.reasoning ? 'enabled' : 'disabled'}`}
               aria-pressed={!!state.config.reasoning}
               onClick={() => post({ type: 'toggleReasoning', enabled: !state.config.reasoning })}
             >
