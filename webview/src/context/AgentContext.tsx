@@ -83,7 +83,15 @@ export function AgentProvider({ children }: PropsWithChildren) {
   }, [state.contextSources, state.selectedContexts]);
 
   useEffect(() => {
-    const onMessage = (event: MessageEvent) => dispatch(event.data);
+    const onMessage = (event: MessageEvent) => {
+      dispatch(event.data);
+      // Editor context menu injected a prompt: insert it into the composer.
+      if (event.data?.type === 'editorSelection' && typeof event.data.text === 'string') {
+        window.dispatchEvent(
+          new CustomEvent('nemotron:restorePrompt', { detail: event.data.text })
+        );
+      }
+    };
     window.addEventListener('message', onMessage);
     if (!didInitialize.current) {
       didInitialize.current = true;

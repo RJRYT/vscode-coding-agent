@@ -71,6 +71,87 @@ export class NemotronAgentView implements vscode.WebviewViewProvider {
     void this.view?.webview.postMessage(message);
   }
 
+  /**
+   * Send a message from the extension host to the webview.
+   * Used by editor context menu commands to inject prompts into the chat composer.
+   */
+  postToWebview(message: unknown): void {
+    void this.view?.webview.postMessage(message);
+  }
+
+  /**
+   * Export the current chat conversation as markdown.
+   * Returns null if there is no chat to export.
+   */
+  exportChatMarkdown(): string | null {
+    if (!this.agent?.currentChat) return null;
+    const messages = this.agent?.currentMessages ?? [];
+    if (messages.length === 0) return null;
+
+    const lines: string[] = [];
+    lines.push('# Nemotron Agent Chat Export');
+    lines.push('');
+    lines.push('Exported: ' + new Date().toISOString());
+    lines.push('');
+    lines.push('---\n');
+
+    for (const msg of messages) {
+      if (msg.role === 'user') {
+        lines.push('## User');
+        lines.push('');
+        lines.push(msg.content || '');
+        lines.push('');
+      } else if (msg.role === 'assistant') {
+        lines.push('## Nemotron');
+        lines.push('');
+        lines.push(msg.content || '');
+        if (msg.tool_calls?.length) {
+          lines.push('');
+          lines.push('### Tool Calls');
+          for (const call of msg.tool_calls) {
+            lines.push('- `' + call.function.name + '`(' + (call.function.arguments || '{}') + ')');
+          }
+        }
+        lines.push('');
+      } else if (msg.role === 'tool') {
+        lines.push('### Tool Result (' + msg.tool_call_id + ')');
+        lines.push('');
+        lines.push('```');
+        lines.push(msg.content || '');
+        lines.push('```');
+        lines.push('');
+      }
+    }
+
+    lines.push('---\n');
+    lines.push('*Exported from Nemotron Coding Agent*');
+    return lines.join('\n');
+  }
+
+  /**
+   * Apply code to the active editor as a new file or insert at cursor.
+   */
+  private async applyCodeToEditor(code: string, language?: string): Promise<void> {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) {
+      // No active editor: create a new untitled file
+      const doc = await vscode.workspace.openTextDocument({ content: '' });
+      await vscode.window.showTextDocument(doc);
+    }
+    const activeEditor = vscode.window.activeTextEditor;
+    if (!activeEditor) throw new Error('No active editor available.');
+
+    const position = activeEditor.selection.start;
+    await activeEditor.edit((editBuilder) => {
+      editBuilder.insert(position, code);
+    });
+
+    // Set language if the document is untitled
+    if (language && activeEditor.document.isUntitled) {
+      await vscode.languages.setTextDocumentLanguage(activeEditor.document, language);
+    }
+  }
+
   resetConversation(): void {
     this.agent?.resetConversation();
     this.currentChatId = null;
@@ -84,6 +165,11 @@ export class NemotronAgentView implements vscode.WebviewViewProvider {
       case 'clientError': {
         const detail = String(message.text || 'Unknown webview error');
         void vscode.window.showErrorMessage(`Nemotron Agent UI error: ${detail}`);
+        break;
+      }
+      case 'editorSelection': {
+        // Editor context menu injected a prompt into the webview.
+        // The webview will handle inserting it into the composer via its own message channel.
         break;
       }
       case 'ready': {
@@ -205,6 +291,22 @@ export class NemotronAgentView implements vscode.WebviewViewProvider {
         const action = message.action;
         if (action === 'allow' || action === 'allowOnce' || action === 'cancel') {
           await this.resolveApproval(String(message.id), action);
+        }
+        break;
+      }
+      case 'applyCodeToEditor': {
+        const code = typeof message.code === 'string' ? message.code : undefined;
+        const language = typeof message.language === 'string' ? message.language : undefined;
+        if (!code) {
+          this.post({ type: 'error', text: 'applyCodeToEditor requires code.' });
+          break;
+        }
+        try {
+          await this.applyCodeToEditor(code, language);
+          this.post({ type: 'status', text: 'Code applied to editor.' });
+        } catch (error) {
+          const detail = error instanceof Error ? error.message : String(error);
+          this.post({ type: 'error', text: 'Failed to apply code: ' + detail });
         }
         break;
       }

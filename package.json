@@ -76,12 +76,31 @@
           "light": "media/light/git-commit.svg",
           "dark": "media/dark/git-commit.svg"
         }
+      },
+      {
+        "command": "nemotronAgent.askAboutSelection",
+        "title": "Nemotron Agent: Ask About Selection",
+        "category": "Nemotron Agent"
+      },
+      {
+        "command": "nemotronAgent.exportChat",
+        "title": "Nemotron Agent: Export Chat",
+        "category": "Nemotron Agent",
+        "icon": {
+          "light": "media/light/export.svg",
+          "dark": "media/dark/export.svg"
+        }
       }
     ],
     "menus": {
       "view/title": [
         {
           "command": "nemotronAgent.newChat",
+          "when": "view == nemotronAgent.chatView",
+          "group": "navigation"
+        },
+        {
+          "command": "nemotronAgent.exportChat",
           "when": "view == nemotronAgent.chatView",
           "group": "navigation"
         }
@@ -91,6 +110,13 @@
           "command": "nemotronAgent.generateCommitMessage",
           "when": "scmProvider == git",
           "group": "navigation@8"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "nemotronAgent.askAboutSelection",
+          "when": "editorHasSelection && editorTextFocus && resourceScheme == 'file'",
+          "group": "1_nemotron@1"
         }
       ]
     },

@@ -19,6 +19,39 @@ const builtInSources = [
   { id: 'problems', label: '@Problems' },
 ];
 
+const SLASH_COMMANDS: Array<{ command: string; label: string; prompt: string }> = [
+  {
+    command: '/explain',
+    label: 'Explain code',
+    prompt: 'Explain this code in detail. Describe what it does, how it works, key functions, and any important logic.',
+  },
+  {
+    command: '/fix',
+    label: 'Fix bugs',
+    prompt: 'Review this code for bugs, edge cases, and runtime errors. Suggest focused fixes with code examples.',
+  },
+  {
+    command: '/refactor',
+    label: 'Refactor',
+    prompt: 'Refactor this code to improve readability, maintainability, and performance. Follow project conventions.',
+  },
+  {
+    command: '/test',
+    label: 'Generate tests',
+    prompt: 'Write focused automated tests for this code using the project\'s existing test framework. Include edge cases.',
+  },
+  {
+    command: '/doc',
+    label: 'Document code',
+    prompt: 'Add concise documentation and usage examples for this code. Include parameter and return value descriptions.',
+  },
+  {
+    command: '/review',
+    label: 'Review code',
+    prompt: 'Review this code for correctness, maintainability, performance, accessibility, and security. Prioritize actionable improvements.',
+  },
+];
+
 function escapeHtml(value: string): string {
   return value.replace(
     /[&<>"']/g,
@@ -105,6 +138,7 @@ export function Composer() {
   const [value, setValue] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmAuto, setConfirmAuto] = useState(false);
+  const [slashMenuOpen, setSlashMenuOpen] = useState(false);
   const [selectionMenu, setSelectionMenu] = useState<{ x: number; y: number; range: Range } | null>(
     null
   );
@@ -180,6 +214,20 @@ export function Composer() {
       event.preventDefault();
       send();
     }
+    if (event.key === 'Escape') {
+      setSlashMenuOpen(false);
+    }
+  };
+
+  const applySlashCommand = (command: string) => {
+    const matched = SLASH_COMMANDS.find((c) => c.command === command);
+    if (!matched) return;
+    setSlashMenuOpen(false);
+    const target = editor.current;
+    if (!target) return;
+    target.focus();
+    document.execCommand('insertText', false, matched.prompt);
+    syncValue();
   };
 
   const onPaste = (event: ClipboardEvent<HTMLDivElement>) => {
@@ -254,6 +302,21 @@ export function Composer() {
           ))}
         </div>
       )}
+      {slashMenuOpen && (
+        <div className="contextMenu" role="listbox" aria-label="Slash commands">
+          {SLASH_COMMANDS.map((cmd) => (
+            <button
+              type="button"
+              className="contextMenuItem"
+              key={cmd.command}
+              onClick={() => applySlashCommand(cmd.command)}
+            >
+              <span>{cmd.command}</span>
+              <span style={{ opacity: 0.6, marginLeft: 6 }}>{cmd.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
       <div className="contextRow">
         <IconButton
           className="contextPickerButton"
@@ -263,6 +326,15 @@ export function Composer() {
           onClick={() => setMenuOpen((open) => !open)}
         >
           <Icon name="plus" size={14} />
+        </IconButton>
+        <IconButton
+          className="contextPickerButton"
+          label="Slash commands"
+          title="Slash commands"
+          aria-expanded={slashMenuOpen}
+          onClick={() => setSlashMenuOpen((open) => !open)}
+        >
+          <Icon name="list" size={14} />
         </IconButton>
         <div className="contextPills">
           {selected.map((source) => (

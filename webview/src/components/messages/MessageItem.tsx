@@ -25,6 +25,34 @@ export function MessageItem({
       copied ? 'success' : 'error'
     );
   };
+
+  const handleApplyToEditor = () => {
+    if (item.kind !== 'assistant') {
+      setToast('No code block found in response.', 'error');
+      return;
+    }
+    if (!item.content) {
+      setToast('No code block found in response.', 'error');
+      return;
+    }
+    const codeBlock = extractFirstCodeBlock(item.content);
+    if (!codeBlock) {
+      setToast('No code block found in response.', 'error');
+      return;
+    }
+    post({
+      type: 'applyCodeToEditor',
+      code: codeBlock.code,
+      language: codeBlock.language,
+    });
+  };
+
+  function extractFirstCodeBlock(markdown: string): { code: string; language: string } | null {
+    const match = markdown.match(/```(\w*)\n([\s\S]*?)```/);
+    if (!match) return null;
+    return { language: match[1] || '', code: match[2] };
+  }
+
   if (item.kind === 'user')
     return (
       <article className="message user">
@@ -111,6 +139,14 @@ export function MessageItem({
             onClick={() => void copy(item.content)}
           >
             <Icon name="copy" size={13} />
+          </IconButton>
+          <IconButton
+            className="copyBtn"
+            label="Apply to editor"
+            title="Apply code to editor"
+            onClick={handleApplyToEditor}
+          >
+            <Icon name="edit" size={13} />
           </IconButton>
         </div>
       </article>

@@ -51,6 +51,92 @@ export function activate(context: vscode.ExtensionContext): void {
       }
     })
   );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand(
+      'nemotronAgent.askAboutSelection',
+      async () => {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor) {
+          void vscode.window.showWarningMessage(
+            'No active editor. Open a file first.'
+          );
+          return;
+        }
+
+        const selection = editor.selection;
+        if (selection.isEmpty) {
+          void vscode.window.showWarningMessage(
+            'Select some text in the editor first.'
+          );
+          return;
+        }
+
+        const selectedText = editor.document.getText(selection);
+        const fileName = editor.document.uri.fsPath.split(/[\\/]/).pop() ?? 'file';
+        const startLine = selection.start.line + 1;
+
+        const prompt = `Explain and review the following selected code from \`${fileName}\` (starting at line ${startLine}):
+
+\`\`\`
+${selectedText}
+\`\`\``;
+
+        // Focus the Nemotron chat view
+        await vscode.commands.executeCommand(
+          'workbench.view.extension.nemotronAgent'
+        );
+
+        // Send the prompt to the webview so it is inserted into the composer
+        provider.postToWebview({
+          type: 'editorSelection',
+          text: prompt,
+          file: editor.document.uri.toString(),
+          startLine,
+        });
+      }
+    )
+  );
+
+  context.subscriptions.push(
+    vscode.commands.registerCommand('nemotronAgent.exportChat', async () => {
+      const markdown = provider.exportChatMarkdown();
+      if (!markdown) {
+        void vscode.window.showWarningMessage(
+          'No chat to export. Open a conversation first.'
+        );
+        return;
+      }
+      const uri = await vscode.window.showSaveDialog({
+        title: 'Export Nemotron Chat',
+        filters: { Markdown: ['md'], 'Text Files': ['txt'] },
+        defaultUri: vscode.Uri.joinPath(
+          vscode.workspace.workspaceFolders?.[0]?.uri ?? vscode.Uri.file('.'),
+          'nemotron-chat.md'
+        ),
+      });
+      if (!uri) return;
+
+      void vscode.window.withProgress({
+        location: vscode.ProgressLocation.Notification,
+        title: 'Nemotron Agent',
+        cancellable: false,
+      }, async (progress) => {
+        progress.report({ message: 'Exporting chat…' });
+        try {
+          await vscode.workspace.fs.writeFile(uri, Buffer.from(markdown, 'utf8'));
+          void vscode.window.showInformationMessage(
+            `Chat exported to ${uri.fsPath}`
+          );
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          void vscode.window.showErrorMessage(
+            `Nemotron Agent: Failed to export chat: ${message}`
+          );
+        }
+      });
+    })
+  );
 }
 
 export function deactivate(): void {}
