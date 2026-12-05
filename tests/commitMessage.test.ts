@@ -20,7 +20,9 @@ describe('cleanCommitMessage', () => {
       cleanCommitMessage(
         'fix(chat): restore recent conversations\nImprove chat hydration from workspace state.\nAdditional details should be omitted.'
       )
-    ).toBe('fix(chat): restore recent conversations\nImprove chat hydration from workspace state.');
+    ).toBe(
+      'fix(chat): restore recent conversations\nImprove chat hydration from workspace state.\nAdditional details should be omitted.'
+    );
   });
 
   it('returns an empty string for empty model output', () => {

@@ -283,23 +283,11 @@ export function agentReducer(state: AgentState, message: any): AgentState {
       };
     case 'assistantStart': {
       const timeline = [...state.timeline];
-      // When not already busy, this is a new response round. Clear the
-      // previous assistant's content so only one "Preparing response" bubble
-      // shows instead of old text lingering next to the new loading state.
-      // When already busy, reuse the existing pending assistant.
-      if (!state.busy) {
-        const lastIdx = findLastIndex(timeline, (item) => item.kind === 'assistant');
-        if (lastIdx >= 0) {
-          timeline[lastIdx] = {
-            ...(timeline[lastIdx] as AssistantMessageItem),
-            content: '',
-            reasoning: '',
-            error: undefined,
-          } as AssistantMessageItem;
-        } else {
-          timeline.push({ id: id(), kind: 'assistant', content: '', reasoning: '' });
-        }
-      }
+      // assistantStart always begins a new response round. Push a fresh empty
+      // assistant message at the end of the timeline. appendUser() already
+      // placed the user's prompt at the end, so the new assistant message lands
+      // directly below it — never appended to a previous turn's assistant bubble.
+      timeline.push({ id: id(), kind: 'assistant', content: '', reasoning: '' });
       return { ...state, timeline, busy: true, status: 'Thinking…' };
     }
     case 'assistantResume': {
