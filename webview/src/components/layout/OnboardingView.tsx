@@ -3,13 +3,10 @@ import { Button } from '../ui/Button';
 export function OnboardingView() {
   const { post } = useAgent();
   return (
-    <section
-      className="onboarding grid flex-1 place-items-center overflow-auto p-4"
-      aria-labelledby="onboardingTitle"
-    >
+    <section className="onboarding" aria-labelledby="onboardingTitle">
       <div className="onboardingCard">
-        <h1 id="onboardingTitle">Let’s get your agent ready</h1>
-        <p>Connect an NVIDIA API key to start chatting. It only takes a moment:</p>
+        <h1 id="onboardingTitle">Connect your NVIDIA API key</h1>
+        <p>Add an NVIDIA Build API key to start using Nemotron Agent in your workspace:</p>
         <ol className="onboardingSteps">
           <li>
             <span className="onboardingStepNumber">1</span>

@@ -77,4 +77,39 @@ describe('React webview agent reducer', () => {
     expect(state.chats[0]).toMatchObject({ id: 'chat-background', title: 'Background task' });
   });
 
+  it('does not mark restored file reads containing "rejected" or "cancelled" in source text as failed', () => {
+    const state = agentReducer(initialAgentState, {
+      type: 'chatLoaded',
+      id: 'chat-restore',
+      busy: false,
+      messages: [
+        { role: 'user', content: 'Read tools.ts' },
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [{ id: 'call-1', type: 'function', function: { name: 'read_file', arguments: '{"path":"src/tools.ts"}' } }],
+        },
+        {
+          role: 'tool',
+          tool_call_id: 'call-1',
+          content: "--- src/tools.ts ---\nstatus?: 'success' | 'rejected' | 'cancelled' | 'invalid';",
+        },
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [{ id: 'call-2', type: 'function', function: { name: 'run_terminal_command', arguments: '{"command":"rm -rf"}' } }],
+        },
+        {
+          role: 'tool',
+          tool_call_id: 'call-2',
+          content: 'User cancelled the terminal command.',
+        },
+      ],
+    });
+
+    const tools = state.timeline.filter((item) => item.kind === 'tool');
+    expect(tools[0]).toMatchObject({ name: 'read_file', status: 'success' });
+    expect(tools[1]).toMatchObject({ name: 'run_terminal_command', status: 'cancelled' });
+  });
+
 });

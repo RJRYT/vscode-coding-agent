@@ -30,11 +30,13 @@ export interface PendingApproval {
   onAbort?: () => void;
 }
 
+const DANGEROUS_KEYS = ['__proto__', 'constructor', 'prototype'] as const;
+
 export function isWebviewMessage(value: unknown): value is WebviewMessage {
-  return (
-    !!value &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    typeof (value as Record<string, unknown>).type === 'string'
-  );
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  for (const key of DANGEROUS_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(value, key)) return false;
+  }
+  const type = (value as Record<string, unknown>).type;
+  return typeof type === 'string' && type.length > 0 && type.length <= 64;
 }

@@ -24,7 +24,8 @@ export interface ContextSource {
   label: string;
 }
 export interface ContextOptions {
-  [kind: string]: boolean;
+  [kind: string]: boolean | string[] | undefined;
+  files?: string[];
 }
 export interface AgentConfig {
   model?: string;
@@ -32,6 +33,7 @@ export interface AgentConfig {
   maxTokens?: number;
   maxToolRounds?: number;
   autoMode?: boolean;
+  agentMode?: 'act' | 'plan';
   reasoning?: boolean;
   memoryEnabled?: boolean;
   autoSaveChats?: boolean;
@@ -40,6 +42,8 @@ export interface AgentConfig {
   expertise?: string | string[];
   responseLanguage?: string;
   codeStyle?: string;
+  searxngPort?: number;
+  webSearchEnabled?: boolean;
   [key: string]: unknown;
 }
 
@@ -54,6 +58,9 @@ export interface AssistantMessageItem {
   content: string;
   reasoning: string;
   error?: string;
+  checkpointId?: string;
+  checkpointFiles?: string[];
+  checkpointRestored?: boolean;
 }
 export interface ToolItem {
   id: string;
@@ -83,8 +90,24 @@ export interface EditProgressItem {
   current?: number;
   total?: number;
 }
+export interface QuestionItem {
+  id: string;
+  kind: 'question';
+  question: string;
+  options: string[];
+  multiSelect: boolean;
+  allowCustom: boolean;
+  state: 'pending' | 'answered' | 'cancelled';
+  selectedAnswers?: string[];
+  customText?: string;
+}
 export type TimelineItem =
-  UserMessageItem | AssistantMessageItem | ToolItem | ApprovalItem | EditProgressItem;
+  | UserMessageItem
+  | AssistantMessageItem
+  | ToolItem
+  | ApprovalItem
+  | EditProgressItem
+  | QuestionItem;
 
 export interface AgentState {
   screen: Screen;
@@ -100,10 +123,23 @@ export interface AgentState {
   status: string;
   contextSources: ContextSource[];
   selectedContexts: string[];
+  attachedFiles: string[];
+  contextFiles: Array<{ path: string; name: string }>;
   contextPreview: { included: string[]; unavailable: string[]; details: string[] } | null;
   toast: { message: string; kind: 'error' | 'success' | 'info' } | null;
   lastPrompt: string;
   lastContextOptions: ContextOptions;
+  websearchStatus: 'idle' | 'checking' | 'ok' | 'error' | null;
+  websearchMessage?: string | null;
+  memoryFacts: string[];
+  draft: string;
+  draftVersion: number;
+  tokenUsage: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    contextLimit: number;
+  } | null;
   chatsLoading: boolean;
   chatRefreshing: boolean;
 }
@@ -122,10 +158,18 @@ export const initialAgentState: AgentState = {
   status: 'Connecting to VS Code…',
   contextSources: [],
   selectedContexts: [],
+  attachedFiles: [],
+  contextFiles: [],
   contextPreview: null,
   toast: null,
   lastPrompt: '',
   lastContextOptions: {},
+  websearchStatus: null,
+  websearchMessage: null,
+  memoryFacts: [],
+  draft: '',
+  draftVersion: 0,
+  tokenUsage: null,
   chatsLoading: true,
   chatRefreshing: false,
 };
@@ -154,6 +198,11 @@ export const friendlyToolName = (name: string) =>
       run_terminal_command: 'Running a terminal command',
       get_diagnostics: 'Checking code diagnostics',
       search_web: 'Searching the web',
+      websearch: 'Searching the web',
+      websearch_health: 'Checking web search status',
+      fetch_public_url: 'Fetching web page',
+      ask_question: 'Asking a clarifying question',
+      memory_manager: 'Updating workspace memory',
     }) as Record<string, string>
   )[name] || name.replace(/_/g, ' ');
 
@@ -173,12 +222,14 @@ function restoreTimeline(messages: any[]): TimelineItem[] {
         const toolResult = (messages || []).find(
           (entry: any) => entry.role === 'tool' && entry.tool_call_id === call.id
         );
-        const text = String(toolResult?.content || '');
-        const status: ToolStatus = /rejected/i.test(text)
+        const text = String(toolResult?.content || '').trimStart();
+        const status: ToolStatus = /^(?:User|Request)\s+rejected/i.test(text)
           ? 'rejected'
-          : /cancelled/i.test(text)
+          : /^(?:User|Request)\s+cancelled/i.test(text)
             ? 'cancelled'
-            : /invalid|Duplicate tool call|limit reached/i.test(text)
+            : /^(?:Invalid tool arguments:|Duplicate tool call blocked\.|Tool-round limit reached)/i.test(
+                  text
+                )
               ? 'invalid'
               : text.startsWith('Tool error:')
                 ? 'failed'
@@ -211,6 +262,20 @@ export function agentReducer(state: AgentState, message: any): AgentState {
         : [...state.selectedContexts, message.kind];
       return { ...state, selectedContexts: selected };
     }
+    case '__toggleFileContext': {
+      const filePath = String(message.path || '');
+      if (!filePath) return state;
+      const exists = state.attachedFiles.includes(filePath);
+      const attachedFiles = exists
+        ? state.attachedFiles.filter((p) => p !== filePath)
+        : [...state.attachedFiles, filePath].slice(0, 6);
+      return { ...state, attachedFiles };
+    }
+    case 'contextFiles':
+      return {
+        ...state,
+        contextFiles: Array.isArray(message.files) ? message.files : [],
+      };
     case '__lastPrompt':
       return { ...state, lastPrompt: message.text, lastContextOptions: message.options };
     case '__appendUser':
@@ -250,6 +315,9 @@ export function agentReducer(state: AgentState, message: any): AgentState {
         hasApiKey: !!message.hasKey,
         config: message.config || {},
         chats: message.chats || [],
+        memoryFacts: Array.isArray(message.memoryFacts) ? message.memoryFacts : [],
+        draft: typeof message.draft === 'string' ? message.draft : '',
+        draftVersion: state.draftVersion + 1,
         contextSources: message.contextSources || [],
         chatsLoading: false,
         chatRefreshing: false,
@@ -273,13 +341,71 @@ export function agentReducer(state: AgentState, message: any): AgentState {
             : state.screen
           : 'onboarding',
       };
+    case 'websearchStatus':
+      return {
+        ...state,
+        websearchStatus: message.status || null,
+        websearchMessage: typeof message.message === 'string' ? message.message : null,
+      };
     case 'configUpdated':
-      return { ...state, config: { ...state.config, ...(message.config || {}) } };
+      return {
+        ...state,
+        config: { ...state.config, ...(message.config || {}) },
+        websearchStatus:
+          message.config?.webSearchEnabled === false ? null : state.websearchStatus,
+      };
     case 'chatsUpdated':
       return {
         ...state,
         chatsLoading: false,
         chats: Array.isArray(message.chats) ? message.chats : [],
+      };
+    case 'memoryUpdated':
+      return {
+        ...state,
+        memoryFacts: Array.isArray(message.facts) ? message.facts : [],
+      };
+    case 'checkpointCreated': {
+      const timeline = [...state.timeline];
+      const idx = findLastIndex(timeline, (item) => item.kind === 'assistant');
+      if (idx >= 0) {
+        const msg = timeline[idx] as AssistantMessageItem;
+        timeline[idx] = {
+          ...msg,
+          checkpointId: String(message.id || ''),
+          checkpointFiles: Array.isArray(message.files) ? message.files.map(String) : [],
+        };
+      }
+      return { ...state, timeline };
+    }
+    case 'checkpointRestored':
+      return {
+        ...state,
+        toast: {
+          message: `Restored ${Array.isArray(message.files) ? message.files.length : 0} file(s) from checkpoint.`,
+          kind: 'success',
+        },
+        timeline: state.timeline.map((item) =>
+          item.kind === 'assistant' && item.checkpointId === message.id
+            ? { ...item, checkpointRestored: true }
+            : item
+        ),
+      };
+    case 'draftLoaded':
+      return {
+        ...state,
+        draft: typeof message.text === 'string' ? message.text : '',
+        draftVersion: state.draftVersion + 1,
+      };
+    case 'tokenUsage':
+      return {
+        ...state,
+        tokenUsage: {
+          promptTokens: Number(message.promptTokens) || 0,
+          completionTokens: Number(message.completionTokens) || 0,
+          totalTokens: Number(message.totalTokens) || 0,
+          contextLimit: Number(message.contextLimit) || 128000,
+        },
       };
     case 'assistantStart': {
       const timeline = [...state.timeline];
@@ -345,6 +471,18 @@ export function agentReducer(state: AgentState, message: any): AgentState {
         status: `${friendlyToolName(name)}…`,
       };
     }
+    case 'toolOutput': {
+      const timeline = [...state.timeline];
+      const index = message.id
+        ? timeline.findIndex((item) => item.kind === 'tool' && item.id === message.id)
+        : -1;
+      if (index >= 0) {
+        const current = timeline[index] as ToolItem;
+        const nextResult = ((current.result || '') + String(message.chunk || '')).slice(-24_000);
+        timeline[index] = { ...current, result: nextResult };
+      }
+      return { ...state, timeline };
+    }
     case 'toolDone': {
       const timeline = [...state.timeline];
       let index = message.id
@@ -376,6 +514,36 @@ export function agentReducer(state: AgentState, message: any): AgentState {
         };
       return { ...state, timeline };
     }
+    case 'question': {
+      const q: QuestionItem = {
+        id: String(message.id),
+        kind: 'question',
+        question: String(message.question || ''),
+        options: Array.isArray(message.options) ? message.options.map(String) : [],
+        multiSelect: !!message.multiSelect,
+        allowCustom: message.allowCustom !== false,
+        state: 'pending',
+      };
+      return {
+        ...state,
+        timeline: [...state.timeline, q],
+        status: 'Waiting for your answer…',
+      };
+    }
+    case 'questionResolved':
+      return {
+        ...state,
+        timeline: state.timeline.map((item) =>
+          item.kind === 'question' && item.id === message.id
+            ? {
+                ...item,
+                state: message.cancelled ? 'cancelled' : 'answered',
+                selectedAnswers: Array.isArray(message.answers) ? message.answers : [],
+                customText: typeof message.customText === 'string' ? message.customText : undefined,
+              }
+            : item
+        ),
+      };
     case 'approval': {
       const approval: ApprovalItem = {
         id: String(message.id),

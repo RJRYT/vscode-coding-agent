@@ -414,3 +414,55 @@ it('validates new file manager tools and extended read/list/search options', () 
     },
   });
 });
+
+it('validates websearch arguments', () => {
+  expect(validateToolArguments('websearch', { query: 'typescript' })).toMatchObject({
+    name: 'websearch',
+    args: { query: 'typescript' },
+  });
+  expect(
+    validateToolArguments('websearch', {
+      query: 'typescript',
+      categories: 'it',
+      engines: 'github,stackoverflow',
+      timeRange: 'month',
+      page: 2,
+      safeSearch: 1,
+      limit: 5,
+    })
+  ).toMatchObject({
+    name: 'websearch',
+    args: {
+      query: 'typescript',
+      categories: 'it',
+      engines: 'github,stackoverflow',
+      timeRange: 'month',
+      page: 2,
+      safeSearch: 1,
+      limit: 5,
+    },
+  });
+  expect(() => validateToolArguments('websearch', {})).toThrow(/query/);
+  expect(() => validateToolArguments('websearch', { query: 'ts', timeRange: 'decade' })).toThrow(
+    /timeRange/
+  );
+  expect(() => validateToolArguments('websearch', { query: 'ts', safeSearch: 5 })).toThrow(
+    /safeSearch/
+  );
+});
+
+it('validates fetch_public_url arguments', () => {
+  expect(
+    validateToolArguments('fetch_public_url', { url: 'https://example.com' })
+  ).toMatchObject({
+    name: 'fetch_public_url',
+    args: { url: 'https://example.com' },
+  });
+  expect(
+    validateToolArguments('fetch_public_url', { url: 'http://example.com', maxBytes: 5000 })
+  ).toMatchObject({
+    name: 'fetch_public_url',
+    args: { url: 'http://example.com', maxBytes: 5000 },
+  });
+  expect(() => validateToolArguments('fetch_public_url', {})).toThrow(/url/);
+});

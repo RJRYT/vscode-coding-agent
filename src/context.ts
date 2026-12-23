@@ -1,11 +1,19 @@
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import * as vscode from 'vscode';
-import { isSensitivePath, assertPathInsideWorkspace } from './security';
+import { isSensitivePath, assertPathInsideWorkspace, resolveWorkspaceTarget } from './security';
+
+const execFileAsync = promisify(execFile);
 
 export interface ContextOptions {
   activeEditor: boolean;
   selectedCode: boolean;
   problems: boolean;
-  [sourceId: string]: boolean;
+  openTabs?: boolean;
+  gitChanges?: boolean;
+  terminalOutput?: boolean;
+  files?: string[];
+  [sourceId: string]: boolean | string[] | undefined;
 }
 
 export interface ContextSource {
@@ -22,7 +30,15 @@ export class ContextSourceRegistry {
   register(source: ContextSource): vscode.Disposable {
     if (
       !/^[a-z][a-zA-Z0-9_-]{1,63}$/.test(source.id) ||
-      ['activeEditor', 'selectedCode', 'problems'].includes(source.id)
+      [
+        'activeEditor',
+        'selectedCode',
+        'problems',
+        'openTabs',
+        'gitChanges',
+        'terminalOutput',
+        'files',
+      ].includes(source.id)
     ) {
       throw new Error(`Invalid or reserved context source id: ${source.id}`);
     }
@@ -47,6 +63,10 @@ export interface WorkspaceContext {
   activeEditor?: string;
   selectedCode?: string;
   problems?: string;
+  openTabs?: string;
+  gitChanges?: string;
+  terminalOutput?: string;
+  files?: Record<string, string>;
   capturedAt: string;
   included: string[];
   unavailable: string[];
@@ -56,7 +76,40 @@ export interface WorkspaceContext {
 const EDITOR_LIMIT = 45_000;
 const SELECTION_LIMIT = 20_000;
 const PROBLEMS_LIMIT = 16_000;
+const TABS_LIMIT = 8_000;
+const GIT_DIFF_LIMIT = 20_000;
+const TERMINAL_LIMIT = 16_000;
+const ATTACHED_FILE_LIMIT = 24_000;
 const TOTAL_LIMIT = 70_000;
+
+const recentTerminalEntries: Array<{
+  terminal: string;
+  processId?: number;
+  command: string;
+  output: string;
+  exitCode?: number;
+}> = [];
+
+export function recordTerminalOutput(
+  terminal: string,
+  command: string,
+  output: string,
+  processId?: number,
+  exitCode?: number
+): void {
+  const cleaned = output.trim();
+  if (!cleaned && !command.trim()) return;
+  recentTerminalEntries.push({
+    terminal: terminal || 'Terminal',
+    processId,
+    command: command.trim(),
+    output: cleaned.slice(-6_000),
+    exitCode,
+  });
+  if (recentTerminalEntries.length > 10) {
+    recentTerminalEntries.shift();
+  }
+}
 
 function truncate(value: string, limit: number): { value: string; truncated: boolean } {
   if (value.length <= limit) return { value, truncated: false };
@@ -86,7 +139,17 @@ export function normalizeContextOptions(value: unknown): ContextOptions {
     activeEditor: input.activeEditor === true,
     selectedCode: input.selectedCode === true,
     problems: input.problems === true,
+    ...(input.openTabs === true ? { openTabs: true } : {}),
+    ...(input.gitChanges === true ? { gitChanges: true } : {}),
+    ...(input.terminalOutput === true ? { terminalOutput: true } : {}),
   };
+  if (Array.isArray(input.files)) {
+    const files = input.files
+      .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+      .map((f) => f.trim())
+      .slice(0, 6);
+    if (files.length) normalized.files = [...new Set(files)];
+  }
   for (const source of contextSources.all()) normalized[source.id] = input[source.id] === true;
   return normalized;
 }
@@ -177,6 +240,128 @@ export async function collectWorkspaceContext(options: ContextOptions): Promise<
     }
   }
 
+  if (options.openTabs) {
+    const tabEntries: string[] = [];
+    const seen = new Set<string>();
+    for (const group of vscode.window.tabGroups.all) {
+      for (const tab of group.tabs) {
+        const input = tab.input as { uri?: vscode.Uri } | undefined;
+        if (!input?.uri || input.uri.scheme !== 'file') continue;
+        const rel = await relativePath(input.uri);
+        if (!rel || seen.has(rel)) continue;
+        seen.add(rel);
+        tabEntries.push(`${rel}${tab.isDirty ? ' (unsaved)' : ''}${tab.isActive ? ' [active]' : ''}`);
+      }
+    }
+    if (!tabEntries.length) result.unavailable.push('Open Tabs: no open workspace file tabs');
+    else {
+      result.openTabs = truncate(tabEntries.join('\n'), TABS_LIMIT).value;
+      result.included.push(`Open Tabs (${tabEntries.length})`);
+    }
+  }
+
+  if (options.gitChanges) {
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    if (!root) result.unavailable.push('Git Diff: no workspace folder open');
+    else {
+      try {
+        const { stdout: statusOut } = await execFileAsync('git', ['status', '-s'], {
+          cwd: root,
+          timeout: 5_000,
+        });
+        const { stdout: diffOut } = await execFileAsync(
+          'git',
+          ['diff', 'HEAD', '--no-ext-diff', '--unified=3'],
+          { cwd: root, timeout: 8_000, maxBuffer: 2 * 1024 * 1024 }
+        ).catch(async () =>
+          execFileAsync('git', ['diff', '--no-ext-diff', '--unified=3'], {
+            cwd: root,
+            timeout: 8_000,
+            maxBuffer: 2 * 1024 * 1024,
+          })
+        );
+        const combined = [
+          statusOut.trim() ? `Status:\n${statusOut.trim()}` : '',
+          diffOut.trim() ? `Diff:\n${diffOut.trim()}` : '',
+        ]
+          .filter(Boolean)
+          .join('\n\n');
+        if (!combined) result.unavailable.push('Git Diff: working tree is clean');
+        else {
+          result.gitChanges = truncate(combined, GIT_DIFF_LIMIT).value;
+          result.included.push('Git Diff');
+        }
+      } catch {
+        result.unavailable.push('Git Diff: not a Git repository');
+      }
+    }
+  }
+
+  if (options.terminalOutput) {
+    const activeTerm = vscode.window.activeTerminal;
+    const activePid = activeTerm ? await activeTerm.processId : undefined;
+    const activeName = activeTerm?.name;
+    const prioritized = [...recentTerminalEntries].sort((a, b) => {
+      const aMatch =
+        (activePid !== undefined && a.processId === activePid) ||
+        (!!activeName && a.terminal === activeName)
+          ? 1
+          : 0;
+      const bMatch =
+        (activePid !== undefined && b.processId === activePid) ||
+        (!!activeName && b.terminal === activeName)
+          ? 1
+          : 0;
+      return bMatch - aMatch;
+    });
+
+    if (!prioritized.length) {
+      result.unavailable.push(
+        activeName
+          ? `Terminal (${activeName}): no command output captured yet`
+          : 'Terminal: no recent terminal output captured yet'
+      );
+    } else {
+      const header = activeName ? `Active Terminal: ${activeName}\n\n` : '';
+      const formatted =
+        header +
+        prioritized
+          .slice(-5)
+          .map(
+            (entry) =>
+              `[${entry.terminal}]${entry.command ? ` $ ${entry.command}` : ''}${entry.exitCode !== undefined ? ` (exit ${entry.exitCode})` : ''}\n${entry.output || '(no output)'}`
+          )
+          .join('\n\n---\n\n');
+      result.terminalOutput = truncate(formatted, TERMINAL_LIMIT).value;
+      result.included.push(`Terminal (${Math.min(5, prioritized.length)})`);
+    }
+  }
+
+  if (options.files?.length) {
+    const attached: Record<string, string> = {};
+    for (const filePath of options.files.slice(0, 6)) {
+      if (isSensitivePath(filePath)) {
+        result.unavailable.push(`${filePath}: blocked sensitive path`);
+        continue;
+      }
+      try {
+        const resolved = resolveWorkspaceTarget(filePath);
+        await assertPathInsideWorkspace(resolved.uri, resolved.folder.uri);
+        const bytes = await vscode.workspace.fs.readFile(resolved.uri);
+        if (bytes.includes(0)) {
+          result.unavailable.push(`${filePath}: binary file`);
+          continue;
+        }
+        const text = Buffer.from(bytes).toString('utf8');
+        attached[resolved.displayPath] = truncate(text, ATTACHED_FILE_LIMIT).value;
+        result.included.push(resolved.displayPath);
+      } catch {
+        result.unavailable.push(`${filePath}: unable to read`);
+      }
+    }
+    if (Object.keys(attached).length) result.files = attached;
+  }
+
   const extensions: Record<string, string> = {};
   for (const source of contextSources.all()) {
     if (!options[source.id]) continue;
@@ -199,11 +384,23 @@ export async function collectWorkspaceContext(options: ContextOptions): Promise<
 
   // Bound combined context while retaining the user's independently selected sources.
   let remaining = TOTAL_LIMIT;
-  for (const key of ['selectedCode', 'activeEditor', 'problems'] as const) {
+  for (const key of [
+    'selectedCode',
+    'activeEditor',
+    'problems',
+    'openTabs',
+    'gitChanges',
+    'terminalOutput',
+  ] as const) {
     const value = result[key];
     if (!value) continue;
     const bounded = truncate(value, Math.max(0, remaining));
     result[key] = bounded.value;
+    remaining = Math.max(0, remaining - bounded.value.length);
+  }
+  for (const [key, value] of Object.entries(result.files ?? {})) {
+    const bounded = truncate(value, Math.max(0, remaining));
+    result.files![key] = bounded.value;
     remaining = Math.max(0, remaining - bounded.value.length);
   }
   for (const [key, value] of Object.entries(result.extensions ?? {})) {
@@ -219,6 +416,12 @@ export function formatWorkspaceContext(context: WorkspaceContext): string {
     ['ACTIVE EDITOR SNAPSHOT', context.activeEditor],
     ['SELECTED CODE SNAPSHOT', context.selectedCode],
     ['WORKSPACE PROBLEMS SNAPSHOT', context.problems],
+    ['OPEN TABS SNAPSHOT', context.openTabs],
+    ['GIT CHANGES SNAPSHOT', context.gitChanges],
+    ['TERMINAL OUTPUT SNAPSHOT', context.terminalOutput],
+    ...Object.entries(context.files ?? {}).map(
+      ([filePath, value]) => [`ATTACHED FILE: ${filePath}`, value] as [string, string]
+    ),
     ...Object.entries(context.extensions ?? {}).map(
       ([key, value]) => [`EXTENSION CONTEXT: ${key}`, value] as [string, string]
     ),

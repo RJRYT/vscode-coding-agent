@@ -4,8 +4,10 @@ import { useAgent } from '../../context/AgentContext';
 import { MarkdownContent } from './MarkdownContent';
 import { ToolActivity } from './ToolActivity';
 import { ApprovalCard } from './ApprovalCard';
+import { QuestionCard } from './QuestionCard';
 import { Icon } from '../shared/Icon';
 import { IconButton } from '../ui/IconButton';
+import { Button } from '../ui/Button';
 import { writeClipboardText } from '../../utils/clipboard';
 
 export function MessageItem({
@@ -15,9 +17,18 @@ export function MessageItem({
   item: TimelineItem;
   latestAssistantId?: string;
 }) {
-  const { state, post, dispatchMessage, navigate, rememberPrompt, appendUser, setToast } =
-    useAgent();
+  const {
+    state,
+    post,
+    dispatchMessage,
+    contextOptions,
+    rememberPrompt,
+    appendUser,
+    setToast,
+  } = useAgent();
   const [reasoningOpen, setReasoningOpen] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
   const copy = async (text: string) => {
     const copied = await writeClipboardText(text);
     setToast(
@@ -53,33 +64,83 @@ export function MessageItem({
     return { language: match[1] || '', code: match[2] };
   }
 
-  if (item.kind === 'user')
+  if (item.kind === 'user') {
+    const submitEdit = () => {
+      const next = draft.trim();
+      if (!next || state.busy) return;
+      const options = contextOptions();
+      setEditing(false);
+      rememberPrompt(next, options);
+      appendUser(next);
+      dispatchMessage({
+        type: '__busy',
+        value: true,
+        status: 'Sending edited prompt…',
+      });
+      post({ type: 'send', text: next, contextOptions: options });
+    };
     return (
-      <article className="message user">
-        <div className="content">{item.content}</div>
-        <div className="msgCopyRow">
-          <IconButton
-            className="copyBtn"
-            label="Edit prompt"
-            onClick={() => {
-              navigate('chat');
-              window.dispatchEvent(
-                new CustomEvent('nemotron:restorePrompt', { detail: item.content })
-              );
-            }}
-          >
-            <Icon name="edit" size={13} />
-          </IconButton>
-          <IconButton
-            className="copyBtn"
-            label="Copy prompt"
-            onClick={() => void copy(item.content)}
-          >
-            <Icon name="copy" size={13} />
-          </IconButton>
-        </div>
+      <article className={`message user ${editing ? 'editing' : ''}`} data-user-prompt={item.id}>
+        {editing ? (
+          <div className="inlineEditForm">
+            <textarea
+              className="inlineEditInput"
+              value={draft}
+              autoFocus
+              aria-label="Edit prompt"
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setEditing(false);
+                } else if (e.key === 'Enter' && !e.shiftKey) {
+                  e.preventDefault();
+                  submitEdit();
+                }
+              }}
+            />
+            <div className="inlineEditActions">
+              <Button size="sm" variant="ghost" onClick={() => setEditing(false)}>
+                Cancel
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                disabled={!draft.trim() || state.busy}
+                onClick={submitEdit}
+              >
+                Send
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="content">{item.content}</div>
+            <div className="msgCopyRow">
+              <IconButton
+                className="copyBtn"
+                label="Edit prompt"
+                disabled={state.busy}
+                onClick={() => {
+                  setDraft(item.content);
+                  setEditing(true);
+                }}
+              >
+                <Icon name="edit" size={13} />
+              </IconButton>
+              <IconButton
+                className="copyBtn"
+                label="Copy prompt"
+                onClick={() => void copy(item.content)}
+              >
+                <Icon name="copy" size={13} />
+              </IconButton>
+            </div>
+          </>
+        )}
       </article>
     );
+  }
   if (item.kind === 'assistant')
     return (
       <article className="message assistant">
@@ -148,11 +209,23 @@ export function MessageItem({
           >
             <Icon name="edit" size={13} />
           </IconButton>
+          {item.checkpointId && (
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={state.busy || item.checkpointRestored}
+              title={`Restore pre-turn snapshot (${item.checkpointFiles?.join(', ') || 'files'})`}
+              onClick={() => post({ type: 'restoreCheckpoint', id: item.checkpointId })}
+            >
+              {item.checkpointRestored ? 'Restored' : 'Restore checkpoint'}
+            </Button>
+          )}
         </div>
       </article>
     );
   if (item.kind === 'tool') return <ToolActivity item={item} />;
   if (item.kind === 'approval') return <ApprovalCard item={item} />;
+  if (item.kind === 'question') return <QuestionCard item={item} />;
   if (state.config.autoMode && item.stage === 'completed') return null;
   return (
     <div

@@ -147,7 +147,8 @@ export class FileManager {
     private readonly askApproval: AskApproval,
     private readonly onEditProgress?: (progress: EditProgress) => void,
     private readonly logger?: AgentLogger,
-    private readonly isAutoMode: () => boolean = () => false
+    private readonly isAutoMode: () => boolean = () => false,
+    private readonly isBackgroundEdit: () => boolean = () => true
   ) {}
 
   private hashText(text: string): string {
@@ -615,14 +616,26 @@ export class FileManager {
         : line.toLocaleLowerCase().includes(normalizedNeedle);
     };
 
+    const prefilterRegex = regex
+      ? new RegExp(regex.source, regex.flags.includes('m') ? regex.flags : `${regex.flags}m`)
+      : undefined;
+    const textMayMatch = (text: string): boolean => {
+      if (prefilterRegex) {
+        prefilterRegex.lastIndex = 0;
+        return prefilterRegex.test(text);
+      }
+      return options?.caseSensitive
+        ? text.includes(normalizedNeedle)
+        : text.toLocaleLowerCase().includes(normalizedNeedle);
+    };
+
     const targetCount = offset + limit + 1;
     const results: string[] = [];
     let scannedBytes = 0;
     let scannedFiles = 0;
     let skippedLargeFiles = 0;
 
-    const scanTextContent = (relativePath: string, contents: string): void => {
-      const lines = contents.split(/\r?\n/);
+    const scanLines = (relativePath: string, lines: string[]): void => {
       if (options?.filesOnly) {
         let count = 0;
         for (const line of lines) {
@@ -676,12 +689,17 @@ export class FileManager {
       if (text.includes('\0')) continue;
       scannedBytes += byteLength;
       scannedFiles++;
-      scanTextContent(rel, text);
+      if (textMayMatch(text)) {
+        scanLines(rel, text.split(/\r?\n/));
+      }
       if (results.length >= targetCount) break;
     }
 
-    // 2. Discover disk files and sort deterministically.
-    const uris = await vscode.workspace.findFiles(includePattern, EXCLUDES, MAX_SEARCH_FILES);
+    // 2. Discover disk files only if we haven't already filled the requested page.
+    const uris =
+      results.length >= targetCount
+        ? []
+        : await vscode.workspace.findFiles(includePattern, EXCLUDES, MAX_SEARCH_FILES);
     const candidates = uris
       .filter((uri) => !dirtyDocsByUri.has(uri.toString()))
       .map((uri) => ({
@@ -722,6 +740,12 @@ export class FileManager {
           return { relativePath: candidate.relativePath, bytesRead: bytes.byteLength };
         }
         const text = Buffer.from(bytes).toString('utf8');
+        if (!textMayMatch(text)) {
+          return {
+            relativePath: candidate.relativePath,
+            bytesRead: bytes.byteLength,
+          };
+        }
         return {
           relativePath: candidate.relativePath,
           lines: text.split(/\r?\n/),
@@ -761,7 +785,7 @@ export class FileManager {
         scannedBytes += bytesRead;
         scannedFiles++;
         if (outcome.lines) {
-          scanTextContent(outcome.relativePath, outcome.lines.join('\n'));
+          scanLines(outcome.relativePath, outcome.lines);
           if (results.length >= targetCount) {
             stop = true;
             break;
@@ -1010,7 +1034,10 @@ export class FileManager {
       }
 
       try {
-        await vscode.window.showTextDocument(document, { preview: false, preserveFocus: true });
+        await vscode.window.showTextDocument(document, {
+          preview: false,
+          preserveFocus: this.isBackgroundEdit(),
+        });
       } catch (error: unknown) {
         this.logger?.write({
           level: 'warn',
@@ -1153,7 +1180,10 @@ export class FileManager {
 
       const document = await vscode.workspace.openTextDocument(uri);
       try {
-        await vscode.window.showTextDocument(document, { preview: false, preserveFocus: true });
+        await vscode.window.showTextDocument(document, {
+          preview: false,
+          preserveFocus: this.isBackgroundEdit(),
+        });
       } catch (error: unknown) {
         this.logger?.write({
           level: 'warn',

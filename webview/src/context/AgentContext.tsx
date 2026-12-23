@@ -21,6 +21,7 @@ interface AgentContextValue {
   setToast: (message: string, kind?: 'error' | 'success' | 'info') => void;
   contextOptions: () => ContextOptions;
   toggleContext: (kind: string) => void;
+  toggleFileContext: (path: string) => void;
   rememberPrompt: (text: string, options: ContextOptions) => void;
   appendUser: (text: string) => void;
 }
@@ -68,6 +69,10 @@ export function AgentProvider({ children }: PropsWithChildren) {
     (kind: string) => dispatch({ type: '__toggleContext', kind }),
     []
   );
+  const toggleFileContext = useCallback(
+    (path: string) => dispatch({ type: '__toggleFileContext', path }),
+    []
+  );
   const rememberPrompt = useCallback(
     (text: string, options: ContextOptions) => dispatch({ type: '__lastPrompt', text, options }),
     []
@@ -77,19 +82,28 @@ export function AgentProvider({ children }: PropsWithChildren) {
     const options: ContextOptions = {};
     for (const source of state.contextSources)
       options[source.id] = state.selectedContexts.includes(source.id);
-    for (const kind of ['activeEditor', 'selectedCode', 'problems'])
+    for (const kind of [
+      'activeEditor',
+      'selectedCode',
+      'problems',
+      'openTabs',
+      'gitChanges',
+      'terminalOutput',
+    ])
       options[kind] = state.selectedContexts.includes(kind);
+    if (state.attachedFiles.length) options.files = state.attachedFiles;
     return options;
-  }, [state.contextSources, state.selectedContexts]);
+  }, [state.contextSources, state.selectedContexts, state.attachedFiles]);
 
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
       dispatch(event.data);
-      // Editor context menu injected a prompt: insert it into the composer.
+      // Editor context menu injected a prompt: insert it into the composer after render.
       if (event.data?.type === 'editorSelection' && typeof event.data.text === 'string') {
-        window.dispatchEvent(
-          new CustomEvent('nemotron:restorePrompt', { detail: event.data.text })
-        );
+        const text = event.data.text;
+        requestAnimationFrame(() => {
+          window.dispatchEvent(new CustomEvent('nemotron:restorePrompt', { detail: text }));
+        });
       }
     };
     window.addEventListener('message', onMessage);
@@ -122,6 +136,7 @@ export function AgentProvider({ children }: PropsWithChildren) {
       setToast,
       contextOptions,
       toggleContext,
+      toggleFileContext,
       rememberPrompt,
       appendUser,
     }),
@@ -135,6 +150,7 @@ export function AgentProvider({ children }: PropsWithChildren) {
       setToast,
       contextOptions,
       toggleContext,
+      toggleFileContext,
       rememberPrompt,
       appendUser,
     ]

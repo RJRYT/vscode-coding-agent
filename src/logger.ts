@@ -1,4 +1,5 @@
 import type * as vscode from 'vscode';
+import { redactSecrets } from './security';
 
 export type LogLevel = 'info' | 'warn' | 'error';
 export interface LogRecord {
@@ -18,7 +19,7 @@ export class AgentLogger implements vscode.Disposable {
       event: record.event,
       ...(record.details ? { details: record.details } : {}),
     };
-    const line = JSON.stringify(payload);
+    const line = redactSecrets(JSON.stringify(payload));
     if (payload.level === 'error') this.output.appendLine(`[ERROR] ${line}`);
     else if (payload.level === 'warn') this.output.appendLine(`[WARN] ${line}`);
     else this.output.appendLine(line);

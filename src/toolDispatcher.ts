@@ -5,7 +5,12 @@ import { validateToolArguments } from './toolValidation';
 export class ToolDispatcher {
   constructor(private readonly registry: ToolRegistry) {}
 
-  async dispatch(name: string, rawArgs: unknown, signal: AbortSignal): Promise<ToolResult> {
+  async dispatch(
+    name: string,
+    rawArgs: unknown,
+    signal: AbortSignal,
+    toolCallId?: string
+  ): Promise<ToolResult> {
     const call = validateToolArguments(name, rawArgs);
     switch (call.name) {
       case 'list_workspace_files':
@@ -93,8 +98,20 @@ export class ToolDispatcher {
           call.args.command,
           call.args.reason,
           signal,
-          call.args.path
+          call.args.path,
+          toolCallId,
+          call.args.timeoutMs
         );
+      case 'websearch':
+        return this.registry.webSearch(call.args, signal);
+      case 'fetch_public_url':
+        return this.registry.fetchPublicUrl(call.args, signal);
+      case 'websearch_health':
+        return this.registry.websearchHealth(call.args, signal);
+      case 'ask_question':
+        return this.registry.askQuestion(call.args, signal);
+      case 'memory_manager':
+        return this.registry.memoryManager(call.args);
     }
   }
 }

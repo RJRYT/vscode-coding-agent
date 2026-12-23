@@ -126,7 +126,7 @@ export function cleanCommitMessage(value: string): string {
   return value
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
     .trim()
-    .replace(/^(?:here(?:'s| is) (?:the )?(?:suggested )?commit message)\s*[:\-]?\s*/i, '')
+    .replace(/^(?:here(?:'s| is) (?:the )?(?:suggested )?commit message)\s*[:-]?\s*/i, '')
     .replace(/^```(?:text|gitcommit)?\s*/i, '')
     .replace(/\s*```$/, '')
     .replace(/^(?:commit message|message)\s*:\s*/i, '')

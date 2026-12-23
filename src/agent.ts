@@ -10,7 +10,10 @@ import { ToolDispatcher } from './toolDispatcher';
 import { ContextCollector } from './contextCollector';
 import { parseToolArguments } from './toolValidation';
 import { renderPromptTemplate } from './promptTemplate';
+import { CheckpointManager } from './checkpoints';
+import { HookManager } from './hooks';
 import type { ContextOptions, WorkspaceContext } from './context';
+import type { AgentLogger } from './logger';
 
 export class AgentLoop {
   private history: ChatMessage[] = [];
@@ -18,20 +21,28 @@ export class AgentLoop {
   private abortController?: AbortController;
   private currentChatId: string | null = null;
   private readonly chats: ChatManager;
+  private readonly store: ChatStore;
   private readonly tools: ToolRegistry;
   private readonly dispatcher: ToolDispatcher;
   private readonly contextCollector = new ContextCollector();
+  private readonly checkpoints: CheckpointManager;
+  private readonly hooks: HookManager;
 
   constructor(
     context: vscode.ExtensionContext,
     tools: ToolRegistry,
     private readonly post: (message: unknown) => void,
-    store?: ChatStore
+    store?: ChatStore,
+    checkpoints?: CheckpointManager,
+    logger?: AgentLogger
   ) {
     // Share the view's ChatStore so list and agent operations use one live cache.
-    this.chats = new ChatManager(store ?? new ChatStore(context));
+    this.store = store ?? new ChatStore(context);
+    this.chats = new ChatManager(this.store);
     this.tools = tools;
     this.dispatcher = new ToolDispatcher(tools);
+    this.checkpoints = checkpoints ?? new CheckpointManager();
+    this.hooks = new HookManager(logger);
   }
 
   get isBusy(): boolean {
@@ -120,9 +131,20 @@ export class AgentLoop {
     this.post({ type: 'busy', value: true });
     this.post({ type: 'status', text: 'Thinking…' });
 
+    if (config.checkpointsEnabled) {
+      this.checkpoints.beginTurn();
+    }
+
     try {
       const workspaceContext = await this.contextCollector.capture(contextOptions);
       await this.runAgentLoop(apiKey, config, controller.signal, workspaceContext);
+      if (config.checkpointsEnabled) {
+        const cp = this.checkpoints.finishTurn();
+        if (cp) {
+          this.post({ type: 'checkpointCreated', id: cp.id, files: cp.files });
+        }
+      }
+      await this.hooks.runPostTurn(config.hooksEnabled);
     } catch (error: unknown) {
       const err = error instanceof Error ? error.message : String(error);
       const aborted =
@@ -214,17 +236,23 @@ export class AgentLoop {
     let appliedFileEdit = false;
     for (let round = 0; round < config.maxToolRounds; round++) {
       if (signal.aborted) throw new Error('The operation was aborted.');
+      if (config.autoCompact && compactHistoryInPlace(this.history, config.autoCompactStrategy, config.contextWindowTokens)) {
+        this.persistCurrentChat();
+        this.post({ type: 'status', text: 'Compacted older history to fit context window…' });
+      }
       const requestHistory = [...this.history];
-      if (contextBlock) {
+      if (contextBlock || iContainsSlashDirective(requestHistory)) {
         const lastUser = requestHistory
           .map((message, index) => ({ message, index }))
           .reverse()
           .find(({ message }) => message.role === 'user');
-        if (lastUser)
+        if (lastUser) {
+          const expanded = expandSlashCommandPrefix(lastUser.message.content || '');
           requestHistory[lastUser.index] = {
             ...lastUser.message,
-            content: `${lastUser.message.content || ''}\n\n${contextBlock}`,
+            content: contextBlock ? `${expanded}\n\n${contextBlock}` : expanded,
           };
+        }
       }
       const messages: ChatMessage[] = [{ role: 'system', content: system }, ...requestHistory];
       this.post({
@@ -238,6 +266,20 @@ export class AgentLoop {
       if (round > 0) this.post({ type: 'assistantResume' });
       appliedFileEdit = false;
       const response = await model.request(signal, messages, this.tools.toolDefinitions());
+      const estimatedPrompt = estimateMessagesTokens(messages);
+      const usage = response.usage ?? {
+        promptTokens: estimatedPrompt,
+        completionTokens: Math.ceil((response.content.length + response.reasoning.length) / 4),
+        totalTokens:
+          estimatedPrompt + Math.ceil((response.content.length + response.reasoning.length) / 4),
+      };
+      this.post({
+        type: 'tokenUsage',
+        promptTokens: usage.promptTokens,
+        completionTokens: usage.completionTokens,
+        totalTokens: usage.totalTokens,
+        contextLimit: config.contextWindowTokens,
+      });
 
       const assistantMessage: ChatMessage = {
         role: 'assistant',
@@ -274,6 +316,11 @@ export class AgentLoop {
         return;
       }
 
+      type PreparedCall =
+        | { kind: 'done'; toolCallId: string }
+        | { kind: 'exec'; toolCallId: string; name: string; args: unknown; signature: string; readOnly: boolean };
+
+      const prepared: PreparedCall[] = [];
       for (const toolCall of response.toolCalls) {
         if (signal.aborted) throw new Error('The operation was aborted.');
         const name = toolCall.function.name || '';
@@ -293,6 +340,7 @@ export class AgentLoop {
             status: 'invalid',
             result,
           });
+          prepared.push({ kind: 'done', toolCallId: toolCall.id });
           continue;
         }
         const signature = `${name}:${stableSerialize(args)}`;
@@ -306,61 +354,81 @@ export class AgentLoop {
             id: toolCall.id,
             name,
             status: 'invalid',
-            result: result.slice(0, 1200),
+            result: result.slice(0, 20_000),
           });
+          prepared.push({ kind: 'done', toolCallId: toolCall.id });
           continue;
         }
-        this.post({ type: 'toolStart', id: toolCall.id, name, args });
+        prepared.push({
+          kind: 'exec',
+          toolCallId: toolCall.id,
+          name,
+          args,
+          signature,
+          readOnly: isReadOnlyToolCall(name, args),
+        });
+      }
+
+      const runOne = async (item: Extract<PreparedCall, { kind: 'exec' }>) => {
+        if (signal.aborted) throw new Error('The operation was aborted.');
+        this.post({ type: 'toolStart', id: item.toolCallId, name: item.name, args: item.args });
         let result: string;
         let resultStatus: ToolResult['status'] = 'failed';
+        let fileApplied = false;
         try {
-          const toolResult: ToolResult = await this.dispatcher.dispatch(name, args, signal);
+          if (config.checkpointsEnabled) {
+            const argObj = item.args && typeof item.args === 'object' ? (item.args as Record<string, unknown>) : undefined;
+            if (
+              (item.name === 'propose_file_edit' || item.name === 'delete_file') &&
+              typeof argObj?.path === 'string'
+            ) {
+              await this.checkpoints.capturePath(argObj.path);
+            } else if (item.name === 'move_path') {
+              if (typeof argObj?.sourcePath === 'string') await this.checkpoints.capturePath(argObj.sourcePath);
+              if (typeof argObj?.destinationPath === 'string') await this.checkpoints.capturePath(argObj.destinationPath);
+            }
+          }
+          await this.hooks.runToolHook('preTool', item.name, config.hooksEnabled);
+          const toolResult: ToolResult = await this.dispatcher.dispatch(
+            item.name,
+            item.args,
+            signal,
+            item.toolCallId
+          );
+          await this.hooks.runToolHook('postTool', item.name, config.hooksEnabled);
           if (signal.aborted)
             throw new Error('Request cancelled; no subsequent tools will be executed.');
           result = toolResult.content;
           resultStatus = toolResult.status ?? (toolResult.isError ? 'failed' : 'success');
-          seenCalls.set(signature, result.slice(0, 1000));
+          seenCalls.set(item.signature, result.slice(0, 1000));
           if (
-            name === 'propose_file_edit' &&
+            item.name === 'propose_file_edit' &&
             !toolResult.isError &&
             /successfully (applied|created)/i.test(result)
           ) {
-            appliedFileEdit = true;
-            clearSeenCallsForTool(seenCalls, name); // Workspace state changed; future calls must be reevaluated.
+            fileApplied = true;
+            clearSeenCallsForTool(seenCalls, item.name);
             this.post({ type: 'status', text: 'Changes saved · checking the updated code…' });
           } else if (
-            (name === 'create_folder' ||
-              name === 'delete_file' ||
-              name === 'delete_folder' ||
-              name === 'move_path') &&
+            (item.name === 'create_folder' ||
+              item.name === 'delete_file' ||
+              item.name === 'delete_folder' ||
+              item.name === 'move_path') &&
             resultStatus === 'success'
           ) {
-            clearSeenCallsForTool(seenCalls, name); // Filesystem structure changed; future calls must be reevaluated.
+            clearSeenCallsForTool(seenCalls, item.name);
           } else if (
-            name === 'git_manager' &&
+            item.name === 'git_manager' &&
             resultStatus === 'success' &&
-            typeof (args as Record<string, unknown>)?.action === 'string' &&
-            ![
-              'status',
-              'diff',
-              'diff_staged',
-              'log',
-              'branch_list',
-              'remote_list',
-              'tag_list',
-              'show',
-              'stash_list',
-              'blame',
-              'clean_preview',
-              'worktree_list',
-            ].includes(String((args as Record<string, unknown>).action))
+            typeof (item.args as Record<string, unknown>)?.action === 'string' &&
+            !READ_ONLY_GIT_ACTIONS.has(String((item.args as Record<string, unknown>).action))
           ) {
-            clearSeenCallsForTool(seenCalls, name); // Mutating Git actions can change working-tree/index state.
+            clearSeenCallsForTool(seenCalls, item.name);
           } else if (
-            name === 'run_terminal_command' &&
+            item.name === 'run_terminal_command' &&
             result.startsWith('Command execution result: SUCCESS')
           ) {
-            clearSeenCallsForTool(seenCalls, name); // An approved command may have changed generated or workspace state.
+            clearSeenCallsForTool(seenCalls, item.name);
           }
         } catch (error: unknown) {
           const errorMessage = error instanceof Error ? error.message : String(error);
@@ -376,17 +444,47 @@ export class AgentLoop {
                 : /not supported|unsupported/i.test(errorMessage)
                   ? 'unsupported'
                   : 'failed';
-          seenCalls.set(signature, result.slice(0, 1000));
+          seenCalls.set(item.signature, result.slice(0, 1000));
         }
-        this.history.push({ role: 'tool', tool_call_id: toolCall.id, content: result });
-        this.persistCurrentChat();
-        this.post({
-          type: 'toolDone',
-          id: toolCall.id,
-          name,
-          status: resultStatus,
-          result: result.slice(0, 1200),
-        });
+        return { item, result, resultStatus, fileApplied };
+      };
+
+      const execItems = prepared.filter((p): p is Extract<PreparedCall, { kind: 'exec' }> => p.kind === 'exec');
+      let idx = 0;
+      while (idx < execItems.length) {
+        if (signal.aborted) throw new Error('The operation was aborted.');
+        if (execItems[idx].readOnly) {
+          const batch: Array<Extract<PreparedCall, { kind: 'exec' }>> = [];
+          while (idx < execItems.length && execItems[idx].readOnly) {
+            batch.push(execItems[idx]);
+            idx++;
+          }
+          const outcomes = await Promise.all(batch.map((entry) => runOne(entry)));
+          for (const outcome of outcomes) {
+            this.history.push({ role: 'tool', tool_call_id: outcome.item.toolCallId, content: outcome.result });
+            this.post({
+              type: 'toolDone',
+              id: outcome.item.toolCallId,
+              name: outcome.item.name,
+              status: outcome.resultStatus,
+              result: outcome.result.slice(0, 20_000),
+            });
+          }
+          this.persistCurrentChat();
+        } else {
+          const outcome = await runOne(execItems[idx]);
+          idx++;
+          if (outcome.fileApplied) appliedFileEdit = true;
+          this.history.push({ role: 'tool', tool_call_id: outcome.item.toolCallId, content: outcome.result });
+          this.persistCurrentChat();
+          this.post({
+            type: 'toolDone',
+            id: outcome.item.toolCallId,
+            name: outcome.item.name,
+            status: outcome.resultStatus,
+            result: outcome.result.slice(0, 20_000),
+          });
+        }
       }
     }
   }
@@ -399,9 +497,21 @@ export class AgentLoop {
         .filter(Boolean)
         .join(', ') || 'No workspace folder name available';
     const personaLine = config.persona?.trim() ? config.persona.trim() : 'helpful coding assistant';
-    const memoryLine = config.memoryEnabled
-      ? 'Memory setting is enabled. Use only memory facts actually present in conversation history; no separate memory facts are injected by this extension.'
-      : 'Memory is disabled. Do not infer or retain personal facts beyond the current conversation.';
+    let memoryLine =
+      'Memory is disabled. Do not infer or retain personal facts beyond the current conversation.';
+    if (config.memoryEnabled) {
+      const facts = this.store.getWorkspaceMemory().facts;
+      memoryLine = facts.length
+        ? `Memory is enabled. Use memory_manager to save/update durable project conventions or user preferences across sessions. Saved workspace memory facts:\n${facts.map((f) => `- ${f}`).join('\n')}`
+        : 'Memory is enabled. No workspace memory facts are saved yet; use memory_manager when the user shares durable preferences or project conventions worth remembering across chats.';
+    }
+    const webSearchStatus = config.webSearchEnabled
+      ? `ENABLED (managed SearXNG on port ${config.searxngPort}).`
+      : 'DISABLED (nemotronAgent.webSearchEnabled = false). Do not call websearch or websearch_health; if the user wants web search, instruct them to turn on "Enable web search" in Nemotron Agent Settings.';
+    const agentModeLine =
+      config.agentMode === 'plan'
+        ? 'PLAN MODE (Read-Only): You must NOT modify files, run terminal commands, or perform Git mutations. Inspect the codebase, ask clarifying questions if needed, and output a clear, actionable implementation plan.'
+        : 'ACT MODE: You have full access to configured workspace tools to inspect, edit, test, and verify changes.';
     const template = readFileSync(path.join(__dirname, 'resources', 'system-prompt.md'), 'utf8');
     return renderPromptTemplate(template, {
       WORKSPACE_NAME: rootNames,
@@ -413,9 +523,132 @@ export class AgentLoop {
       LANGUAGE:
         config.responseLanguage === 'auto' ? 'match the user’s language' : config.responseLanguage,
       CODE_STYLE: config.codeStyle || 'follow project conventions',
+      AGENT_MODE: agentModeLine,
       MEMORY: memoryLine,
+      WEB_SEARCH_STATUS: webSearchStatus,
     });
   }
+}
+
+const READ_ONLY_TOOLS = new Set([
+  'list_workspace_files',
+  'read_file',
+  'read_files',
+  'get_active_editor_context',
+  'search_workspace',
+  'websearch',
+  'websearch_health',
+]);
+
+const READ_ONLY_GIT_ACTIONS = new Set([
+  'status',
+  'diff',
+  'diff_staged',
+  'log',
+  'branch_list',
+  'remote_list',
+  'tag_list',
+  'show',
+  'stash_list',
+  'blame',
+  'clean_preview',
+  'worktree_list',
+]);
+
+function isReadOnlyToolCall(name: string, args: unknown): boolean {
+  if (READ_ONLY_TOOLS.has(name)) return true;
+  if (name === 'git_manager' && args && typeof args === 'object') {
+    const action = (args as Record<string, unknown>).action;
+    return typeof action === 'string' && READ_ONLY_GIT_ACTIONS.has(action);
+  }
+  return false;
+}
+
+const SLASH_EXPANSIONS: Record<string, string> = {
+  '/plan':
+    'Create a clear, step-by-step implementation plan first (and ask clarifying questions if needed) before modifying any files.',
+  '/explain':
+    'Explain this code in detail: what it does, how it works, key functions, and important logic.',
+  '/fix': 'Diagnose bugs, edge cases, and runtime errors, then implement focused fixes.',
+  '/refactor':
+    'Refactor for readability, maintainability, and performance while preserving behavior and project conventions.',
+  '/test':
+    'Write focused automated tests using the project’s existing test framework, covering key edge cases.',
+  '/doc': 'Add concise documentation and usage examples for the relevant APIs or code.',
+  '/review':
+    'Review for correctness, maintainability, performance, accessibility, and security, prioritizing actionable improvements.',
+  '/commit-changes':
+    'Stage all changes and create a Git commit with a clear, accurate commit message.',
+  '/commit-staged':
+    'Create a Git commit for the currently staged changes with a clear, accurate commit message.',
+};
+
+function iContainsSlashDirective(messages: ChatMessage[]): boolean {
+  const last = [...messages].reverse().find((m) => m.role === 'user');
+  if (!last?.content) return false;
+  return /^\s*\/[a-z-]+(?:\s|$)/i.test(last.content);
+}
+
+function expandSlashCommandPrefix(text: string): string {
+  const match = text.match(/^\s*(\/[a-z-]+)(?:\s+([\s\S]*))?$/i);
+  if (!match) return text;
+  const cmd = match[1].toLowerCase();
+  const expansion = SLASH_EXPANSIONS[cmd];
+  if (!expansion) return text;
+  const rest = (match[2] || '').trim();
+  return rest ? `${expansion}\n\nUser request: ${rest}` : expansion;
+}
+
+function estimateMessagesTokens(messages: ChatMessage[]): number {
+  let chars = 0;
+  for (const m of messages) {
+    chars += (m.content?.length ?? 0) + 16;
+    if (m.tool_calls?.length) {
+      for (const tc of m.tool_calls) {
+        chars += tc.function.name.length + tc.function.arguments.length + 12;
+      }
+    }
+  }
+  return Math.ceil(chars / 4);
+}
+
+function compactHistoryInPlace(
+  history: ChatMessage[],
+  strategy: 'prune_tool_outputs' | 'summarize',
+  contextLimit: number
+): boolean {
+  const threshold = Math.floor(contextLimit * 0.72);
+  if (history.length <= 8 || estimateMessagesTokens(history) < threshold) return false;
+  const keepTail = 6;
+  const cutoff = history.length - keepTail;
+
+  if (strategy === 'prune_tool_outputs') {
+    let changed = false;
+    for (let i = 0; i < cutoff; i++) {
+      const msg = history[i];
+      if (msg.role === 'tool' && typeof msg.content === 'string' && msg.content.length > 320) {
+        history[i] = {
+          ...msg,
+          content: `[Compacted tool output: ${msg.content.length.toLocaleString()} chars omitted]`,
+        };
+        changed = true;
+      }
+    }
+    if (changed && estimateMessagesTokens(history) < threshold) return true;
+  }
+
+  const head = history.slice(0, cutoff);
+  const tail = history.slice(cutoff);
+  const summaryLines = head
+    .filter((m) => m.role === 'user' || (m.role === 'assistant' && m.content))
+    .slice(-12)
+    .map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.content).replace(/\s+/g, ' ').slice(0, 180)}`);
+  const summaryMessage: ChatMessage = {
+    role: 'assistant',
+    content: `[Compacted earlier conversation (${head.length} messages)]\n${summaryLines.join('\n')}`,
+  };
+  history.splice(0, history.length, summaryMessage, ...tail);
+  return true;
 }
 
 function clearSeenCallsForTool(seenCalls: Map<string, string>, toolName: string): void {

@@ -221,3 +221,28 @@ export function buildSafeCommand(command: string): string {
   // The full shell expression is shown in the approval card before execution.
   return command.trim();
 }
+
+/**
+ * Commands that remain gated behind explicit user approval even when Auto mode is enabled.
+ */
+export function isHighRiskCommand(command: string): boolean {
+  const normalized = command.trim();
+  const patterns = [
+    /\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+(?:\/|~|\$HOME\b|\$env:USERPROFILE\b|[A-Za-z]:\\?\s*$)/i,
+    /\bmkfs(?:\.[a-z0-9]+)?\b/i,
+    /\bdd\b[^\n]*\bof=\/dev\//i,
+    /\bformat\s+[a-zA-Z]:/i,
+    /:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/,
+    /\b(?:curl|wget)\b[^\n|]*\|\s*(?:ba)?sh\b/i,
+    /\b(?:irm|Invoke-RestMethod|iwr|Invoke-WebRequest)\b[^\n|]*\|\s*(?:iex|Invoke-Expression)\b/i,
+  ];
+  return patterns.some((pattern) => pattern.test(normalized));
+}
+
+/** Redact common API keys and Bearer tokens from logs or user-facing error strings. */
+export function redactSecrets(text: string): string {
+  return text
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi, 'Bearer [REDACTED]')
+    .replace(/\bnvapi-[A-Za-z0-9_-]{8,}/g, 'nvapi-[REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]{12,}/g, 'sk-[REDACTED]');
+}

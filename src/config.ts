@@ -14,6 +14,30 @@ export const EXCLUDES =
 export const MAX_FILE_READ_BYTES = 50 * 1024 * 1024;
 export const MAX_READ_OUTPUT_CHARS = 120_000;
 export const MAX_READ_LINE_LIMIT = 2_000;
+export const DEFAULT_SEARXNG_PORT = 7070;
+export const DEFAULT_FETCH_MAX_BYTES = 4_194_304;
+export const DEFAULT_FETCH_DISPLAY_BYTES = 4_000; // max text chars shown for fetched content
+export const MAX_FETCH_BINARY_BYTES = 4_194_304; // max binary bytes before base64 truncation
+
+// Dangerous file extensions that should never be fetched (binary executables only)
+// Source code extensions (.js, .py, .sh, etc.) are intentionally allowed —
+// fetch_public_url only reads content, it never executes code.
+export const FETCH_BLOCKED_EXTENSIONS = [
+  '.exe', '.dll', '.so', '.dylib', '.bin', '.com', '.msi', '.deb', '.rpm',
+  '.jar', '.class', '.war', '.ear',
+  '.vbs', '.vbe', '.wsf', '.wsh',
+  '.scr', '.pif', '.hta',
+  '.iso', '.img', '.dmg',
+] as const;
+
+// Dangerous MIME types that should never be fetched (executable content only)
+// Script source types are intentionally allowed as text.
+export const FETCH_BLOCKED_MIME_TYPES = [
+  'application/x-executable',
+  'application/x-msdownload',
+  'application/x-sh',
+  'application/x-msdos-executable',
+] as const;
 export const MAX_FILE_EDIT_BYTES = 50 * 1024 * 1024;
 export const MAX_FILE_REPLACE_BYTES = 50 * 1024 * 1024;
 export const MAX_SEARCH_FILE_BYTES = 2 * 1024 * 1024;
@@ -42,6 +66,21 @@ export interface NemotronAgentConfig {
   memoryEnabled: boolean;
   autoSaveChats: boolean;
   autoMode: boolean;
+  agentMode: 'act' | 'plan';
+  searxngPort: number;
+  webSearchEnabled: boolean;
+  fetchMaxBytes: number;
+  contextWindowTokens: number;
+  autoCompact: boolean;
+  autoCompactStrategy: 'prune_tool_outputs' | 'summarize';
+  terminalExecutionMode: 'background' | 'vscode';
+  shellIntegrationTimeout: number;
+  aggressiveTerminalReuse: boolean;
+  defaultTerminalProfile: string;
+  backgroundEdit: boolean;
+  featureTips: boolean;
+  checkpointsEnabled: boolean;
+  hooksEnabled: boolean;
 }
 
 export interface PersonalizationConfig {
@@ -71,6 +110,30 @@ export function getNemotronAgentConfig(): NemotronAgentConfig {
     memoryEnabled: config.get<boolean>('memoryEnabled', true),
     autoSaveChats: config.get<boolean>('autoSaveChats', true),
     autoMode: config.get<boolean>('autoMode', false),
+    agentMode: config.get<string>('agentMode', 'act') === 'plan' ? 'plan' : 'act',
+    searxngPort: config.get<number>('searxngPort', DEFAULT_SEARXNG_PORT),
+    webSearchEnabled: config.get<boolean>('webSearchEnabled', false),
+    fetchMaxBytes: config.get<number>('fetchMaxBytes', DEFAULT_FETCH_MAX_BYTES),
+    contextWindowTokens: Math.max(8192, config.get<number>('contextWindowTokens', 128000)),
+    autoCompact: config.get<boolean>('autoCompact', true),
+    autoCompactStrategy:
+      config.get<string>('autoCompactStrategy', 'prune_tool_outputs') === 'summarize'
+        ? 'summarize'
+        : 'prune_tool_outputs',
+    terminalExecutionMode:
+      config.get<string>('terminalExecutionMode', 'background') === 'vscode'
+        ? 'vscode'
+        : 'background',
+    shellIntegrationTimeout: Math.max(
+      2,
+      Math.min(60, config.get<number>('shellIntegrationTimeout', 10))
+    ),
+    aggressiveTerminalReuse: config.get<boolean>('aggressiveTerminalReuse', false),
+    defaultTerminalProfile: config.get<string>('defaultTerminalProfile', 'Default'),
+    backgroundEdit: config.get<boolean>('backgroundEdit', true),
+    featureTips: config.get<boolean>('featureTips', true),
+    checkpointsEnabled: config.get<boolean>('checkpointsEnabled', true),
+    hooksEnabled: config.get<boolean>('hooksEnabled', false),
   };
 }
 
@@ -91,10 +154,17 @@ export interface ToolCall {
   };
 }
 
+export interface TokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
 export interface ModelResponse {
   content: string;
   reasoning: string;
   toolCalls: ToolCall[];
+  usage?: TokenUsage;
 }
 
 export interface ApprovalPayload {

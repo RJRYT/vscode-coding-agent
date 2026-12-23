@@ -1,4 +1,4 @@
-import type { ChatMessage, ModelResponse, ToolCall } from './config';
+import type { ChatMessage, ModelResponse, TokenUsage, ToolCall } from './config';
 
 type JsonRecord = Record<string, unknown>;
 
@@ -87,11 +87,12 @@ export class ModelClient {
         messages,
         tools,
         tool_choice: 'auto',
-        parallel_tool_calls: false,
+        parallel_tool_calls: true,
         temperature: 1,
         top_p: 0.95,
         max_tokens: this.maxTokens,
         stream: true,
+        stream_options: { include_usage: true },
         chat_template_kwargs: { enable_thinking: this.reasoning, force_nonempty_content: true },
       }),
     });
@@ -109,6 +110,7 @@ export class ModelClient {
     let buffer = '';
     let content = '';
     let reasoning = '';
+    let usage: TokenUsage | undefined;
     const toolCalls = new Map<number, ToolCall>();
 
     const processSseBlock = (block: string): void => {
@@ -125,9 +127,18 @@ export class ModelClient {
       const parsed = payload as {
         error?: { message?: string };
         choices?: Array<{ delta?: unknown }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
       };
       if (parsed.error) {
         throw new Error(parsed.error.message || 'NVIDIA stream returned an error.');
+      }
+      if (parsed.usage && typeof parsed.usage === 'object') {
+        const promptTokens = Number(parsed.usage.prompt_tokens) || 0;
+        const completionTokens = Number(parsed.usage.completion_tokens) || 0;
+        const totalTokens = Number(parsed.usage.total_tokens) || promptTokens + completionTokens;
+        if (totalTokens > 0) {
+          usage = { promptTokens, completionTokens, totalTokens };
+        }
       }
       const delta = parsed.choices?.[0]?.delta;
       if (!delta) return;
@@ -203,6 +214,6 @@ export class ModelClient {
     const orderedCalls = [...toolCalls.entries()]
       .sort((a, b) => a[0] - b[0])
       .map(([, call]) => call);
-    return { content, reasoning, toolCalls: orderedCalls };
+    return { content, reasoning, toolCalls: orderedCalls, ...(usage ? { usage } : {}) };
   }
 }

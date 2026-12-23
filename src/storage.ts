@@ -164,6 +164,103 @@ export class ChatStore {
     this.saveMemory(id, memory);
   }
 
+  private getWorkspaceMemoryKey(workspaceId: string): string {
+    return `${STORAGE_KEY}.memory.${workspaceId}`;
+  }
+
+  getWorkspaceMemory(): ChatMemory {
+    const workspaceId = this.getWorkspaceId();
+    if (!workspaceId) return { facts: [], updatedAt: 0 };
+    const raw = this.context.workspaceState.get<unknown>(this.getWorkspaceMemoryKey(workspaceId));
+    if (!raw || typeof raw !== 'object') return { facts: [], updatedAt: 0 };
+    const record = raw as Partial<ChatMemory>;
+    const facts = Array.isArray(record.facts)
+      ? record.facts.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+      : [];
+    return { facts: facts.slice(0, MAX_MEMORY_FACTS), updatedAt: Number(record.updatedAt) || 0 };
+  }
+
+  private saveWorkspaceMemory(memory: ChatMemory): void {
+    const workspaceId = this.getWorkspaceId();
+    if (!workspaceId) return;
+    const payload: ChatMemory = {
+      facts: memory.facts.slice(0, MAX_MEMORY_FACTS),
+      updatedAt: Date.now(),
+    };
+    void Promise.resolve(
+      this.context.workspaceState.update(this.getWorkspaceMemoryKey(workspaceId), payload)
+    ).catch(() => undefined);
+  }
+
+  addWorkspaceMemoryFact(fact: string): boolean {
+    const cleaned = fact.trim().replace(/\s+/g, ' ').slice(0, 400);
+    if (!cleaned) return false;
+    const memory = this.getWorkspaceMemory();
+    if (memory.facts.some((f) => f.toLowerCase() === cleaned.toLowerCase())) return false;
+    memory.facts.unshift(cleaned);
+    this.saveWorkspaceMemory(memory);
+    return true;
+  }
+
+  removeWorkspaceMemoryFact(target: string | number): boolean {
+    const memory = this.getWorkspaceMemory();
+    let next: string[];
+    if (typeof target === 'number') {
+      if (target < 0 || target >= memory.facts.length) return false;
+      next = memory.facts.filter((_, idx) => idx !== target);
+    } else {
+      const needle = target.trim().toLowerCase();
+      next = memory.facts.filter((f) => f.toLowerCase() !== needle);
+      if (next.length === memory.facts.length) return false;
+    }
+    this.saveWorkspaceMemory({ facts: next, updatedAt: Date.now() });
+    return true;
+  }
+
+  clearWorkspaceMemory(): void {
+    this.saveWorkspaceMemory({ facts: [], updatedAt: Date.now() });
+  }
+
+  private getDraftsKey(workspaceId: string): string {
+    return `${STORAGE_KEY}.drafts.${workspaceId}`;
+  }
+
+  getDraft(chatId?: string | null): string {
+    const workspaceId = this.getWorkspaceId();
+    if (!workspaceId) return '';
+    const drafts = this.context.workspaceState.get<Record<string, string>>(
+      this.getDraftsKey(workspaceId),
+      {}
+    );
+    const key = chatId && chatId.trim() ? chatId : '__new__';
+    return typeof drafts?.[key] === 'string' ? drafts[key] : '';
+  }
+
+  saveDraft(chatId: string | null | undefined, text: string): void {
+    const workspaceId = this.getWorkspaceId();
+    if (!workspaceId) return;
+    const draftsKey = this.getDraftsKey(workspaceId);
+    const current = {
+      ...(this.context.workspaceState.get<Record<string, string>>(draftsKey, {}) ?? {}),
+    };
+    const key = chatId && chatId.trim() ? chatId : '__new__';
+    if (!text.trim()) {
+      if (!(key in current)) return;
+      delete current[key];
+    } else {
+      current[key] = text.slice(0, 50_000);
+    }
+    const keys = Object.keys(current);
+    if (keys.length > MAX_CHATS) {
+      for (const oldKey of keys.slice(0, keys.length - MAX_CHATS)) {
+        delete current[oldKey];
+      }
+    }
+    void Promise.resolve(this.context.workspaceState.update(draftsKey, current)).catch(
+      () => undefined
+    );
+  }
+
   generateId(): string {
     return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   }

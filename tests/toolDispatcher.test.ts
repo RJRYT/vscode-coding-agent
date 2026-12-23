@@ -101,4 +101,38 @@ describe('ToolDispatcher extended tools', () => {
     ).toBe('status');
     expect(registry.gitManager).toHaveBeenCalledWith({ action: 'status' }, expect.any(AbortSignal));
   });
+
+  it('routes websearch to the registry', async () => {
+    const registry = {
+      webSearch: vi.fn(async () => ({ content: 'search results' })),
+    } as unknown as ToolRegistry;
+    const dispatcher = new ToolDispatcher(registry);
+    const result = await dispatcher.dispatch(
+      'websearch',
+      { query: 'typescript', limit: 5 },
+      new AbortController().signal
+    );
+    expect(result.content).toBe('search results');
+    expect(registry.webSearch).toHaveBeenCalledWith(
+      { query: 'typescript', limit: 5 },
+      expect.any(AbortSignal)
+    );
+  });
+
+  it('routes fetch_public_url to the registry', async () => {
+    const registry = {
+      fetchPublicUrl: vi.fn(async () => ({ content: 'fetched content' })),
+    } as unknown as ToolRegistry;
+    const dispatcher = new ToolDispatcher(registry);
+    const result = await dispatcher.dispatch(
+      'fetch_public_url',
+      { url: 'https://example.com' },
+      new AbortController().signal
+    );
+    expect(result.content).toBe('fetched content');
+    expect(registry.fetchPublicUrl).toHaveBeenCalledWith(
+      { url: 'https://example.com' },
+      expect.any(AbortSignal)
+    );
+  });
 });

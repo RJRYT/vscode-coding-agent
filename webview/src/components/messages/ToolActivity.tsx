@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { friendlyToolName, type ToolItem } from '../../types/agent';
 import { Icon } from '../shared/Icon';
+import { renderAnsiText } from '../../utils/ansi';
 
 function summarizeToolArgs(item: ToolItem): string {
   const args = item.args || {};
@@ -19,19 +20,65 @@ function summarizeToolArgs(item: ToolItem): string {
         : JSON.stringify(args);
     case 'run_terminal_command':
       return String(args.command || '');
+    case 'search_workspace':
+    case 'websearch':
+      return String(args.query || '');
+    case 'fetch_public_url':
+      return String(args.url || '');
+    case 'git_manager':
+      return String(args.action || '');
+    case 'websearch_health':
+      return '';
     default:
       return JSON.stringify(args);
   }
 }
 
+function toolCategoryIcon(name: string): string {
+  switch (name) {
+    case 'read_file':
+    case 'read_files':
+    case 'get_active_editor_context':
+      return 'file';
+    case 'list_workspace_files':
+    case 'create_folder':
+    case 'delete_folder':
+    case 'move_path':
+      return 'folder';
+    case 'search_workspace':
+      return 'search';
+    case 'propose_file_edit':
+      return 'edit';
+    case 'delete_file':
+      return 'trash';
+    case 'git_manager':
+      return 'git';
+    case 'run_terminal_command':
+      return 'terminal';
+    case 'websearch':
+    case 'websearch_health':
+    case 'fetch_public_url':
+      return 'globe';
+    case 'ask_question':
+      return 'question';
+    case 'memory_manager':
+      return 'memory';
+    default:
+      return 'tool';
+  }
+}
+
 export function ToolActivity({ item }: { item: ToolItem }) {
-  const [open, setOpen] = useState(item.status !== 'running');
+  const [open, setOpen] = useState(
+    item.status !== 'running' || (item.name === 'run_terminal_command' && !!item.result)
+  );
   const label = friendlyToolName(item.name);
   const detail = summarizeToolArgs(item);
+  const isOpen = open || (item.status === 'running' && item.name === 'run_terminal_command' && !!item.result);
   return (
     <details
       className="expandable tool"
-      open={open}
+      open={isOpen}
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary>
@@ -44,6 +91,9 @@ export function ToolActivity({ item }: { item: ToolItem }) {
             <Icon name="close" size={12} />
           )}
         </span>
+        <span className="toolCategoryIcon">
+          <Icon name={toolCategoryIcon(item.name)} size={13} />
+        </span>
         <span className="toolName" title={item.name}>
           {label}
         </span>
@@ -53,7 +103,7 @@ export function ToolActivity({ item }: { item: ToolItem }) {
         )}
       </summary>
       <pre className={`result ${item.status !== 'running' ? 'done' : ''}`}>
-        {item.result || 'Running…'}
+        {item.result ? renderAnsiText(item.result) : 'Running…'}
       </pre>
     </details>
   );

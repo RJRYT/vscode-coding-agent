@@ -1,15 +1,78 @@
 import * as vscode from 'vscode';
 import { NemotronAgentView } from './view';
-import { API_KEY_SECRET } from './config';
+import { API_KEY_SECRET, getNemotronAgentConfig } from './config';
 import { generateGitCommitMessage } from './commitMessage';
+import { recordTerminalOutput } from './context';
+
+let activeProvider: NemotronAgentView | undefined;
 
 export function activate(context: vscode.ExtensionContext): void {
   const provider = new NemotronAgentView(context);
+  activeProvider = provider;
   context.subscriptions.push(
     vscode.window.registerWebviewViewProvider('nemotronAgent.chatView', provider, {
       webviewOptions: { retainContextWhenHidden: true },
     })
   );
+  if (getNemotronAgentConfig().webSearchEnabled) {
+    void provider.syncWebSearchServer();
+  }
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (
+        event.affectsConfiguration('nemotronAgent.webSearchEnabled') ||
+        event.affectsConfiguration('nemotronAgent.searxngPort')
+      ) {
+        void provider.syncWebSearchServer();
+      }
+    })
+  );
+  if (typeof vscode.window.onDidStartTerminalShellExecution === 'function') {
+    const activeExecutions = new Map<vscode.TerminalShellExecution, string>();
+    context.subscriptions.push(
+      vscode.window.onDidStartTerminalShellExecution((event) => {
+        void (async () => {
+          let collected = '';
+          try {
+            for await (const chunk of event.execution.read()) {
+              collected += chunk;
+              if (collected.length > 8_000) collected = collected.slice(-8_000);
+            }
+          } catch {
+            // Terminal closed or stream interrupted.
+          }
+          activeExecutions.set(event.execution, collected);
+          const pid = await event.terminal.processId;
+          recordTerminalOutput(
+            event.terminal.name,
+            event.execution.commandLine.value,
+            collected,
+            pid
+          );
+        })();
+      })
+    );
+    if (typeof vscode.window.onDidEndTerminalShellExecution === 'function') {
+      context.subscriptions.push(
+        vscode.window.onDidEndTerminalShellExecution((event) => {
+          void (async () => {
+            const output = activeExecutions.get(event.execution) ?? '';
+            activeExecutions.delete(event.execution);
+            const pid = await event.terminal.processId;
+            if (event.exitCode !== undefined) {
+              recordTerminalOutput(
+                event.terminal.name,
+                event.execution.commandLine.value,
+                output,
+                pid,
+                event.exitCode
+              );
+            }
+          })();
+        })
+      );
+    }
+  }
   context.subscriptions.push(
     vscode.commands.registerCommand('nemotronAgent.setApiKey', async () => {
       const value = await vscode.window.showInputBox({
@@ -139,4 +202,8 @@ ${selectedText}
   );
 }
 
-export function deactivate(): void {}
+export function deactivate(): Promise<void> | void {
+  const provider = activeProvider;
+  activeProvider = undefined;
+  return provider?.dispose();
+}

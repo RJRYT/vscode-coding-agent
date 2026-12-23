@@ -17,7 +17,12 @@ export type ToolName =
   | 'delete_folder'
   | 'move_path'
   | 'git_manager'
-  | 'run_terminal_command';
+  | 'run_terminal_command'
+  | 'websearch'
+  | 'fetch_public_url'
+  | 'websearch_health'
+  | 'ask_question'
+  | 'memory_manager';
 
 export interface ValidatedEdit {
   oldText: string;
@@ -290,7 +295,6 @@ function unescapeStructuralJsonQuotes(input: string): string {
       continue;
     }
     if (char === '\\' && input[index + 1] === '"') {
-      const next = input[index + 2];
       // Only unwrap escaped quotes that are outside a JSON string value.
       // Inside a string value, \" is a legitimate escaped quote and must be
       // preserved (e.g. code containing \": or \", inside a string).
@@ -438,7 +442,36 @@ export type ValidatedToolCall =
         limit?: number;
       };
     }
-  | { name: 'run_terminal_command'; args: { command: string; reason: string; path?: string } };
+  | { name: 'run_terminal_command'; args: { command: string; reason: string; path?: string; timeoutMs?: number } }
+  | {
+      name: 'websearch';
+      args: {
+        query: string;
+        categories?: string;
+        engines?: string;
+        language?: string;
+        timeRange?: 'day' | 'week' | 'month' | 'year';
+        page?: number;
+        safeSearch?: 0 | 1 | 2;
+        limit?: number;
+      };
+    }
+  | {
+      name: 'fetch_public_url';
+      args: { url: string; maxBytes?: number };
+    }
+  | {
+      name: 'websearch_health';
+      args: Record<string, never>;
+    }
+  | {
+      name: 'ask_question';
+      args: { question: string; options: string[]; multiSelect?: boolean; allowCustom?: boolean };
+    }
+  | {
+      name: 'memory_manager';
+      args: { action: 'list' | 'remember' | 'forget' | 'clear'; fact?: string };
+    };
 
 const KNOWN_TOOLS = new Set<ToolName>([
   'list_workspace_files',
@@ -453,6 +486,11 @@ const KNOWN_TOOLS = new Set<ToolName>([
   'move_path',
   'git_manager',
   'run_terminal_command',
+  'websearch',
+  'fetch_public_url',
+  'websearch_health',
+  'ask_question',
+  'memory_manager',
 ]);
 
 export function parseToolArguments(raw: string): ToolArguments {
@@ -775,12 +813,115 @@ export function validateToolArguments(name: string, value: unknown): ValidatedTo
       return { name: 'git_manager', args: out };
     }
     case 'run_terminal_command': {
-      assertKeys(args, ['command', 'reason', 'description', 'path', 'limit', 'offset']);
+      assertKeys(args, ['command', 'reason', 'description', 'path', 'timeout', 'limit', 'offset']);
       const command = firstString(args, ['command'], MAX_COMMAND_LENGTH, true)!;
       const reason =
         firstString(args, ['reason', 'description'], 2000) || 'Run command proposed by Nemotron';
       const path = firstString(args, ['path'], 1024);
-      return { name: 'run_terminal_command', args: { command, reason, path } };
+      let timeoutMs: number | undefined;
+      if (args.timeout !== undefined && args.timeout !== null) {
+        const raw = Number(args.timeout);
+        if (Number.isFinite(raw) && raw > 0) {
+          // Treat values <= 600 as seconds (e.g. timeout: "180"), larger values as milliseconds.
+          const ms = raw <= 600 ? raw * 1000 : raw;
+          timeoutMs = Math.max(1000, Math.min(600_000, Math.round(ms)));
+        }
+      }
+      return {
+        name: 'run_terminal_command',
+        args: { command, reason, path, ...(timeoutMs !== undefined ? { timeoutMs } : {}) },
+      };
+    }
+    case 'websearch': {
+      assertKeys(args, [
+        'query',
+        'categories',
+        'engines',
+        'language',
+        'timeRange',
+        'page',
+        'safeSearch',
+        'limit',
+      ]);
+      const query = firstString(args, ['query'], 2000, true)!;
+      const categories = firstString(args, ['categories'], 100);
+      const engines = firstString(args, ['engines'], 200);
+      const language = firstString(args, ['language'], 20);
+      const timeRangeRaw = firstString(args, ['timeRange'], 20);
+      let timeRange: 'day' | 'week' | 'month' | 'year' | undefined;
+      if (timeRangeRaw !== undefined) {
+        if (
+          timeRangeRaw !== 'day' &&
+          timeRangeRaw !== 'week' &&
+          timeRangeRaw !== 'month' &&
+          timeRangeRaw !== 'year'
+        ) {
+          throw new Error("websearch 'timeRange' must be one of: day, week, month, year.");
+        }
+        timeRange = timeRangeRaw;
+      }
+      const page = optionalLimit(args, 'page', 20);
+      let safeSearch: 0 | 1 | 2 | undefined;
+      if (args.safeSearch !== undefined) {
+        const parsed = Number(args.safeSearch);
+        if (!Number.isInteger(parsed) || parsed < 0 || parsed > 2) {
+          throw new Error("websearch 'safeSearch' must be 0 (off), 1 (moderate), or 2 (strict).");
+        }
+        safeSearch = parsed as 0 | 1 | 2;
+      }
+      const limit = optionalLimit(args, 'limit', 50);
+      return {
+        name: 'websearch',
+        args: { query, categories, engines, language, timeRange, page, safeSearch, limit },
+      };
+    }
+    case 'fetch_public_url': {
+      assertKeys(args, ['url', 'maxBytes']);
+      const url = firstString(args, ['url'], 2000, true)!;
+      const maxBytes = optionalLimit(args, 'maxBytes', 10_485_760);
+      return { name: 'fetch_public_url', args: { url, maxBytes } };
+    }
+    case 'websearch_health': {
+      // Tolerate harmless dummy keys some models emit for zero-arg tools.
+      return { name: 'websearch_health', args: {} };
+    }
+    case 'ask_question': {
+      assertKeys(args, ['question', 'options', 'multiSelect', 'allowCustom']);
+      const question = firstString(args, ['question'], 1000, true)!;
+      if (
+        !Array.isArray(args.options) ||
+        args.options.length < 2 ||
+        args.options.length > 8 ||
+        args.options.some((o) => typeof o !== 'string' || !o.trim() || o.length > 300)
+      ) {
+        throw new Error('ask_question requires options: an array of 2 to 8 non-empty strings.');
+      }
+      const multiSelect = optionalBoolean(args, 'multiSelect');
+      const allowCustom = optionalBoolean(args, 'allowCustom');
+      return {
+        name: 'ask_question',
+        args: {
+          question,
+          options: args.options.map((o) => String(o).trim()),
+          ...(multiSelect !== undefined ? { multiSelect } : {}),
+          ...(allowCustom !== undefined ? { allowCustom } : {}),
+        },
+      };
+    }
+    case 'memory_manager': {
+      assertKeys(args, ['action', 'fact']);
+      const action = firstString(args, ['action'], 20, true)!;
+      if (action !== 'list' && action !== 'remember' && action !== 'forget' && action !== 'clear') {
+        throw new Error("memory_manager 'action' must be one of: list, remember, forget, clear.");
+      }
+      const fact = firstString(args, ['fact'], 400);
+      if ((action === 'remember' || action === 'forget') && !fact?.trim()) {
+        throw new Error(`memory_manager '${action}' requires a non-empty fact.`);
+      }
+      return {
+        name: 'memory_manager',
+        args: { action, ...(fact !== undefined ? { fact: fact.trim() } : {}) },
+      };
     }
   }
 }

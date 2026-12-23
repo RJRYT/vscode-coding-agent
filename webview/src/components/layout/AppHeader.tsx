@@ -6,7 +6,7 @@ export function AppHeader() {
   const { state, post, navigate, goBack, refreshCurrentView } = useAgent();
   const showBack = state.screen !== 'list' && state.screen !== 'onboarding';
   return (
-    <header className="top appHeader flex h-11 shrink-0 items-center justify-between gap-3 border-b px-3">
+    <header className="appHeader">
       <div className="headerLeading">
         {showBack && (
           <IconButton label="Go back" title="Go back" onClick={goBack}>
@@ -19,8 +19,10 @@ export function AppHeader() {
             {state.screen === 'settings'
               ? 'Settings'
               : state.screen === 'list'
-                ? 'Your workspace'
-                : 'Workspace coding assistant'}
+                ? 'Workspace chats'
+                : state.busy
+                  ? state.status || 'Working…'
+                  : 'Workspace coding assistant'}
           </div>
         </div>
       </div>
@@ -51,7 +53,13 @@ export function AppHeader() {
         >
           <Icon name="plus" />
         </IconButton>
-        <IconButton label="Settings" title="Settings" onClick={() => navigate('settings')}>
+        <IconButton
+          label="Settings"
+          title="Settings"
+          aria-pressed={state.screen === 'settings'}
+          className={state.screen === 'settings' ? 'active' : ''}
+          onClick={() => navigate(state.screen === 'settings' ? 'chat' : 'settings')}
+        >
           <Icon name="settings" />
         </IconButton>
       </div>

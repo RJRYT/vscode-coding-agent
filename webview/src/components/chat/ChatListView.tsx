@@ -37,8 +37,8 @@ export function ChatListView() {
     if (id !== state.currentChatId) post({ type: 'loadChat', id });
   };
   return (
-    <section className="chatListView flex-1 overflow-auto">
-      <div className="chatListInner mx-auto w-full max-w-3xl">
+    <section className="chatListView">
+      <div className="chatListInner">
         <div className="chatListHead">
           <div>
             <h2>Your chats</h2>
@@ -65,7 +65,7 @@ export function ChatListView() {
           onChange={(event) => setQuery(event.target.value)}
           aria-label="Search chats"
         />
-        <div className="list flex flex-1 flex-col gap-1 overflow-auto">
+        <div className="list">
           <div id="chatList">
             {state.chatsLoading ? (
               <div className="chatSkeletonList" aria-label="Loading chats">

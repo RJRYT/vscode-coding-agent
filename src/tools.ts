@@ -1,5 +1,7 @@
 import * as path from 'node:path';
 import * as child_process from 'node:child_process';
+import * as http from 'node:http';
+import * as https from 'node:https';
 import { promisify } from 'node:util';
 import * as vscode from 'vscode';
 import {
@@ -8,13 +10,23 @@ import {
   assertPathInsideWorkspace,
   validateCommand,
   buildSafeCommand,
+  isHighRiskCommand,
 } from './security';
-import { MAX_COMMAND_LENGTH, COMMAND_TIMEOUT_MS, COMMAND_MAX_BUFFER } from './config';
+import {
+  MAX_COMMAND_LENGTH,
+  COMMAND_TIMEOUT_MS,
+  COMMAND_MAX_BUFFER,
+  DEFAULT_SEARXNG_PORT,
+  DEFAULT_FETCH_MAX_BYTES,
+  FETCH_BLOCKED_EXTENSIONS,
+  FETCH_BLOCKED_MIME_TYPES,
+} from './config';
 import type { TextPatch } from './patchEngine';
 import type { AgentLogger } from './logger';
 import { FileManager, ReadFileOptions, SearchWorkspaceOptions } from './fileManager';
+import { SearxngManager } from './searxngManager';
+import { recordTerminalOutput } from './context';
 
-const execAsync = promisify(child_process.exec);
 const execFileAsync = promisify(child_process.execFile);
 
 export interface ToolResult {
@@ -49,6 +61,17 @@ export type AskApproval = (
   signal?: AbortSignal
 ) => Promise<ApprovalDecision>;
 
+export type AskQuestionHandler = (
+  payload: {
+    id: string;
+    question: string;
+    options: string[];
+    multiSelect: boolean;
+    allowCustom: boolean;
+  },
+  signal?: AbortSignal
+) => Promise<{ answers: string[]; customText?: string; cancelled?: boolean }>;
+
 export interface EditProgress {
   id: string;
   path: string;
@@ -58,30 +81,73 @@ export interface EditProgress {
   message: string;
 }
 
+export interface WorkspaceMemoryHandler {
+  list(): string[];
+  remember(fact: string): boolean;
+  forget(fact: string): boolean;
+  clear(): void;
+}
+
+export interface ToolRuntimeConfig {
+  searxngPort?: number;
+  webSearchEnabled?: boolean;
+  fetchMaxBytes?: number;
+  memoryEnabled?: boolean;
+  terminalExecutionMode?: 'background' | 'vscode';
+  shellIntegrationTimeout?: number;
+  aggressiveTerminalReuse?: boolean;
+  defaultTerminalProfile?: string;
+  backgroundEdit?: boolean;
+  featureTips?: boolean;
+  checkpointsEnabled?: boolean;
+  hooksEnabled?: boolean;
+  agentMode?: 'act' | 'plan';
+}
+
+const PLAN_MODE_BLOCKED_TOOLS = new Set([
+  'propose_file_edit',
+  'create_folder',
+  'delete_file',
+  'delete_folder',
+  'move_path',
+  'run_terminal_command',
+  'memory_manager',
+]);
+
 export class ToolRegistry {
   private readonly askApproval: AskApproval;
   private readonly fileManager: FileManager;
+  private readonly getConfig: () => ToolRuntimeConfig;
+  private readonly searxngManager: SearxngManager;
 
   constructor(
     askApproval: AskApproval,
     onEditProgress?: (progress: EditProgress) => void,
     private readonly logger?: AgentLogger,
-    private readonly isAutoMode: () => boolean = () => false
+    private readonly isAutoMode: () => boolean = () => false,
+    config?: ToolRuntimeConfig | (() => ToolRuntimeConfig),
+    searxngManager?: SearxngManager,
+    private readonly onToolOutput?: (id: string, chunk: string) => void,
+    private readonly askQuestionHandler?: AskQuestionHandler,
+    private readonly memoryHandler?: WorkspaceMemoryHandler
   ) {
     this.askApproval = askApproval;
     this.fileManager = new FileManager(
       (payload, signal) => this.requestApproval(payload, signal),
       onEditProgress,
       logger,
-      isAutoMode
+      isAutoMode,
+      () => this.getConfig().backgroundEdit !== false
     );
+    this.getConfig = typeof config === 'function' ? config : () => config ?? {};
+    this.searxngManager = searxngManager ?? new SearxngManager(undefined, logger);
   }
 
   toolDefinitions(): Array<{
     type: string;
     function: { name: string; description: string; parameters: object };
   }> {
-    return [
+    const tools = [
       {
         type: 'function',
         function: {
@@ -428,6 +494,10 @@ export class ToolRegistry {
                 type: 'string',
                 description: 'Optional workspace-relative working directory.',
               },
+              timeout: {
+                type: 'integer',
+                description: 'Optional timeout in seconds (1-600) or milliseconds (up to 600000).',
+              },
               limit: { type: 'integer' },
               offset: { type: 'integer' },
             },
@@ -435,7 +505,252 @@ export class ToolRegistry {
           },
         },
       },
+      ...(this.getConfig().webSearchEnabled
+        ? [
+            {
+              type: 'function',
+              function: {
+                name: 'websearch',
+                description:
+                  'Search the web using the managed local SearXNG instance (auto-started when nemotronAgent.webSearchEnabled is enabled). Returns direct answers, infoboxes, and ranked search results with titles, URLs, snippets, dates, and engines.',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    query: {
+                      type: 'string',
+                      description:
+                        'The search query (supports SearXNG syntax such as site:, !engine, or :lang).',
+                    },
+                    categories: {
+                      type: 'string',
+                      description:
+                        'Optional comma-separated SearXNG categories (e.g. general, it, science, news, q&a, packages, repos).',
+                    },
+                    engines: {
+                      type: 'string',
+                      description:
+                        'Optional comma-separated engine names (e.g. google, duckduckgo, github, stackoverflow, wikipedia, npm, pypi, arxiv).',
+                    },
+                    language: {
+                      type: 'string',
+                      description: 'Optional locale/language tag (e.g. en, en-US, auto, all).',
+                    },
+                    timeRange: {
+                      type: 'string',
+                      enum: ['day', 'week', 'month', 'year'],
+                      description: 'Optional recency filter: day, week, month, or year.',
+                    },
+                    page: {
+                      type: 'integer',
+                      description: 'Optional 1-based result page number (1-20).',
+                    },
+                    safeSearch: {
+                      type: 'integer',
+                      description: 'Optional SafeSearch level: 0 (off), 1 (moderate), or 2 (strict).',
+                    },
+                    limit: {
+                      type: 'integer',
+                      description: 'Maximum number of results to return (default 10, max 50).',
+                    },
+                  },
+                  required: ['query'],
+                },
+              },
+            },
+            {
+              type: 'function',
+              function: {
+                name: 'websearch_health',
+                description:
+                  'Check if the local SearXNG instance is running and reachable.',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    verbose: {
+                      type: 'boolean',
+                      description: 'Optional; include port and status details.',
+                    },
+                  },
+                  required: [],
+                },
+              },
+            },
+          ]
+        : []),
+      {
+        type: 'function',
+        function: {
+          name: 'fetch_public_url',
+          description:
+            'Fetch the contents of a public HTTP(S) URL and return the response body as text. Only public (non-private, non-localhost) URLs are allowed. Output is truncated to the configured fetchMaxBytes limit.',
+          parameters: {
+            type: 'object',
+            properties: {
+              url: {
+                type: 'string',
+                description: 'The public HTTP(S) URL to fetch.',
+              },
+              maxBytes: {
+                type: 'integer',
+                description:
+                  'Optional maximum bytes to return (overrides nemotronAgent.fetchMaxBytes for this call).',
+              },
+            },
+            required: ['url'],
+          },
+        },
+      },
+      {
+        type: 'function',
+        function: {
+          name: 'ask_question',
+          description:
+            'Ask the user a structured clarifying question with selectable options before proceeding. Pauses until the user answers or cancels.',
+          parameters: {
+            type: 'object',
+            properties: {
+              question: {
+                type: 'string',
+                description: 'Clear, concise question for the user.',
+              },
+              options: {
+                type: 'array',
+                items: { type: 'string' },
+                minItems: 2,
+                maxItems: 8,
+                description: 'Selectable answer options.',
+              },
+              multiSelect: {
+                type: 'boolean',
+                description: 'Allow selecting multiple options (default false).',
+              },
+              allowCustom: {
+                type: 'boolean',
+                description: 'Allow a custom free-text response (default true).',
+              },
+            },
+            required: ['question', 'options'],
+          },
+        },
+      },
+      ...(this.getConfig().memoryEnabled && this.memoryHandler
+        ? [
+            {
+              type: 'function',
+              function: {
+                name: 'memory_manager',
+                description:
+                  'Manage persistent workspace memory facts across chat sessions. Use remember to save durable user preferences or project conventions, list to inspect them, forget to remove one, or clear to reset.',
+                parameters: {
+                  type: 'object',
+                  properties: {
+                    action: {
+                      type: 'string',
+                      enum: ['list', 'remember', 'forget', 'clear'],
+                      description: 'Memory operation to perform.',
+                    },
+                    fact: {
+                      type: 'string',
+                      description: 'Concise fact to remember or forget (required for remember/forget).',
+                    },
+                  },
+                  required: ['action'],
+                },
+              },
+            },
+          ]
+        : []),
     ];
+    if (this.getConfig().agentMode === 'plan') {
+      return tools.filter((t) => !PLAN_MODE_BLOCKED_TOOLS.has(t.function.name));
+    }
+    return tools;
+  }
+
+  memoryManager(args: { action: 'list' | 'remember' | 'forget' | 'clear'; fact?: string }): ToolResult {
+    if (!this.getConfig().memoryEnabled || !this.memoryHandler) {
+      return {
+        content: 'Workspace memory is disabled in settings.',
+        status: 'failed',
+      };
+    }
+    switch (args.action) {
+      case 'list': {
+        const facts = this.memoryHandler.list();
+        return {
+          content: facts.length
+            ? `Saved workspace memory facts (${facts.length}):\n${facts.map((f, i) => `${i + 1}. ${f}`).join('\n')}`
+            : 'No workspace memory facts saved yet.',
+          status: 'success',
+        };
+      }
+      case 'remember': {
+        const added = this.memoryHandler.remember(args.fact || '');
+        return {
+          content: added
+            ? `Saved memory fact: "${args.fact}"`
+            : `Memory fact already saved or empty: "${args.fact}"`,
+          status: 'success',
+        };
+      }
+      case 'forget': {
+        const removed = this.memoryHandler.forget(args.fact || '');
+        return {
+          content: removed
+            ? `Removed memory fact matching: "${args.fact}"`
+            : `No saved memory fact matched: "${args.fact}"`,
+          status: 'success',
+        };
+      }
+      case 'clear': {
+        this.memoryHandler.clear();
+        return { content: 'Cleared all saved workspace memory facts.', status: 'success' };
+      }
+    }
+  }
+
+  async askQuestion(
+    args: { question: string; options: string[]; multiSelect?: boolean; allowCustom?: boolean },
+    signal?: AbortSignal
+  ): Promise<ToolResult> {
+    if (!this.askQuestionHandler) {
+      return {
+        content: 'Interactive question prompt is unavailable in this context.',
+        isError: true,
+        status: 'unsupported',
+      };
+    }
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const response = await this.askQuestionHandler(
+      {
+        id,
+        question: args.question,
+        options: args.options,
+        multiSelect: args.multiSelect === true,
+        allowCustom: args.allowCustom !== false,
+      },
+      signal
+    );
+    if (response.cancelled) {
+      return {
+        content: 'User skipped/cancelled the clarifying question.',
+        status: 'cancelled',
+      };
+    }
+    const chosen = [...response.answers];
+    if (response.customText?.trim()) {
+      chosen.push(`Other: ${response.customText.trim()}`);
+    }
+    if (chosen.length === 0) {
+      return {
+        content: 'User submitted no selection.',
+        status: 'cancelled',
+      };
+    }
+    return {
+      content: `User answered "${args.question}":\n${chosen.map((item) => `- ${item}`).join('\n')}`,
+      status: 'success',
+    };
   }
 
   listFiles(
@@ -960,7 +1275,12 @@ export class ToolRegistry {
     signal?: AbortSignal
   ): Promise<ApprovalDecision> {
     if (signal?.aborted) return Promise.resolve('cancel');
-    if (this.isAutoMode()) return Promise.resolve('allowOnce');
+    if (
+      this.isAutoMode() &&
+      !(payload.kind === 'command' && payload.command && isHighRiskCommand(payload.command))
+    ) {
+      return Promise.resolve('allowOnce');
+    }
     return this.askApproval(payload, signal);
   }
 
@@ -968,7 +1288,9 @@ export class ToolRegistry {
     command: string,
     reason: string,
     signal?: AbortSignal,
-    cwdPath?: string
+    cwdPath?: string,
+    toolCallId?: string,
+    timeoutMs?: number
   ): Promise<ToolResult> {
     if (typeof command !== 'string' || !command.trim()) throw new Error('Command is empty.');
     if (command.length > MAX_COMMAND_LENGTH)
@@ -1014,77 +1336,596 @@ export class ToolRegistry {
         throw new Error('The terminal working path must be a workspace directory.');
       cwd = cwdUri.fsPath;
     }
-    const shell = process.platform === 'win32' ? undefined : '/bin/bash';
-    try {
-      const result = await execAsync(buildSafeCommand(command), {
+    const safeCommand = buildSafeCommand(command);
+    const cfg = this.getConfig();
+    if (cfg.terminalExecutionMode === 'vscode') {
+      return this.runInVscodeTerminal(command, safeCommand, cwd, cfg, signal, toolCallId);
+    }
+    const shell = process.platform === 'win32' ? true : '/bin/bash';
+    return new Promise<ToolResult>((resolve) => {
+      let stdout = '';
+      let stderr = '';
+      let settled = false;
+      let timedOut = false;
+
+      const child = child_process.spawn(safeCommand, [], {
         cwd,
-        timeout: COMMAND_TIMEOUT_MS,
-        maxBuffer: COMMAND_MAX_BUFFER,
-        windowsHide: true,
         shell,
-        signal,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
       });
+
+      const killProcessTree = () => {
+        if (process.platform === 'win32' && child.pid !== undefined) {
+          child_process.spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+            stdio: 'ignore',
+            windowsHide: true,
+          });
+        } else {
+          child.kill('SIGTERM');
+        }
+      };
+
+      const timeoutHandle = setTimeout(() => {
+        timedOut = true;
+        killProcessTree();
+      }, timeoutMs ?? COMMAND_TIMEOUT_MS);
+
+      const onAbort = () => {
+        killProcessTree();
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      const appendChunk = (target: 'stdout' | 'stderr', raw: Buffer | string) => {
+        const text = typeof raw === 'string' ? raw : raw.toString('utf8');
+        if (!text) return;
+        if (target === 'stdout') {
+          if (stdout.length < COMMAND_MAX_BUFFER) {
+            stdout += text.slice(0, COMMAND_MAX_BUFFER - stdout.length);
+          }
+        } else if (stderr.length < COMMAND_MAX_BUFFER) {
+          stderr += text.slice(0, COMMAND_MAX_BUFFER - stderr.length);
+        }
+        if (toolCallId) {
+          this.onToolOutput?.(toolCallId, text);
+        }
+      };
+
+      child.stdout?.on('data', (chunk: Buffer) => appendChunk('stdout', chunk));
+      child.stderr?.on('data', (chunk: Buffer) => appendChunk('stderr', chunk));
+
+      const finish = (code: number | null, errMessage?: string) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeoutHandle);
+        signal?.removeEventListener('abort', onAbort);
+        recordTerminalOutput('Nemotron Agent', command, [stdout, stderr].filter(Boolean).join('\n'));
+
+        if (code === 0 && !timedOut && !signal?.aborted) {
+          resolve({
+            content: [
+              'Command execution result: SUCCESS',
+              `Command: ${command}`,
+              `Working directory: ${cwd}`,
+              'Exit code: 0',
+              `Standard output:\n${(stdout || '(empty)').slice(0, 7000)}`,
+              `Standard error:\n${(stderr || '(empty)').slice(0, 2000)}`,
+              'Timed out: no',
+            ].join('\n'),
+            status: 'success',
+          });
+          return;
+        }
+
+        this.logger?.write({
+          level: 'warn',
+          event: 'terminal.command_failed',
+          details: {
+            command,
+            cwd,
+            code: String(code ?? 'unknown'),
+            reason: errMessage ?? (timedOut ? 'timed out' : 'non-zero exit'),
+          },
+        });
+        resolve({
+          content: [
+            'Command execution result: FAILURE',
+            `Command: ${command}`,
+            `Working directory: ${cwd}`,
+            `Exit code: ${typeof code === 'number' ? code : 'unknown'}`,
+            `Standard output:\n${(stdout || '(empty)').slice(0, 7000)}`,
+            `Standard error:\n${(stderr || errMessage || '(empty)').slice(0, 2000)}`,
+            `Timed out: ${timedOut ? 'yes' : 'no'}`,
+          ].join('\n'),
+          isError: true,
+          status: signal?.aborted ? 'cancelled' : timedOut ? 'timeout' : 'failed',
+        });
+      };
+
+      child.once('error', (err) => finish(null, err.message));
+      child.once('close', (code) => finish(code));
+    });
+  }
+
+  private resolveShellPath(profile?: string): string | undefined {
+    switch (profile) {
+      case 'PowerShell 7':
+        return process.platform === 'win32' ? 'pwsh.exe' : 'pwsh';
+      case 'Windows PowerShell':
+        return process.platform === 'win32' ? 'powershell.exe' : undefined;
+      case 'Command Prompt':
+        return process.platform === 'win32' ? 'cmd.exe' : undefined;
+      case 'WSL Bash':
+        return process.platform === 'win32' ? 'wsl.exe' : undefined;
+      case 'Git Bash':
+        return process.platform === 'win32' ? 'C:\\Program Files\\Git\\bin\\bash.exe' : 'bash';
+      default:
+        return undefined;
+    }
+  }
+
+  private async runInVscodeTerminal(
+    rawCommand: string,
+    safeCommand: string,
+    cwd: string,
+    cfg: ToolRuntimeConfig,
+    signal?: AbortSignal,
+    toolCallId?: string
+  ): Promise<ToolResult> {
+    const shellPath = this.resolveShellPath(cfg.defaultTerminalProfile);
+    let terminal: vscode.Terminal | undefined;
+    if (cfg.aggressiveTerminalReuse) {
+      terminal =
+        vscode.window.terminals.find((t) => t.name === 'Nemotron Agent') ??
+        vscode.window.terminals[0];
+    } else {
+      terminal = vscode.window.terminals.find((t) => t.name === 'Nemotron Agent');
+    }
+    if (!terminal) {
+      terminal = vscode.window.createTerminal({
+        name: 'Nemotron Agent',
+        cwd,
+        ...(shellPath ? { shellPath } : {}),
+      });
+    }
+    terminal.show(true);
+
+    const waitMs = Math.max(2, cfg.shellIntegrationTimeout ?? 10) * 1000;
+    if (!terminal.shellIntegration) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          disposable.dispose();
+          resolve();
+        }, waitMs);
+        const disposable = vscode.window.onDidChangeTerminalShellIntegration((e) => {
+          if (e.terminal === terminal && e.shellIntegration) {
+            clearTimeout(timer);
+            disposable.dispose();
+            resolve();
+          }
+        });
+      });
+    }
+
+    if (!terminal.shellIntegration) {
+      terminal.sendText(safeCommand, true);
       return {
         content: [
-          'Command execution result: SUCCESS',
-          `Command: ${command}`,
+          'Command sent to VS Code integrated terminal (shell integration did not activate within timeout, so exit code/output could not be captured).',
+          `Command: ${rawCommand}`,
           `Working directory: ${cwd}`,
-          'Exit code: 0',
-          `Standard output:\n${String(result.stdout || '(empty)').slice(0, 7000)}`,
-          `Standard error:\n${String(result.stderr || '(empty)').slice(0, 2000)}`,
-          'Timed out: no',
         ].join('\n'),
         status: 'success',
       };
-    } catch (error: unknown) {
-      const details = asCommandError(error);
-      this.logger?.write({
-        level: 'warn',
-        event: 'terminal.command_failed',
-        details: {
-          command,
-          cwd,
-          code: String(details.code ?? 'unknown'),
-          reason: details.message ?? 'non-zero exit',
-        },
+    }
+
+    const execution = terminal.shellIntegration.executeCommand(safeCommand);
+    let output = '';
+    const streamTask = (async () => {
+      try {
+        for await (const chunk of execution.read()) {
+          if (signal?.aborted) break;
+          output += chunk;
+          if (toolCallId) this.onToolOutput?.(toolCallId, chunk);
+        }
+      } catch {
+        // Stream ended or terminal closed.
+      }
+    })();
+
+    const exitCode = await new Promise<number | undefined>((resolve) => {
+      const disposable = vscode.window.onDidEndTerminalShellExecution((event) => {
+        if (event.execution === execution) {
+          disposable.dispose();
+          resolve(event.exitCode);
+        }
       });
-      const timedOut =
-        details.killed === true || details.signal === 'SIGTERM' || details.code === 'ETIMEDOUT';
+      const onAbort = () => {
+        disposable.dispose();
+        resolve(undefined);
+      };
+      signal?.addEventListener('abort', onAbort, { once: true });
+    });
+
+    await streamTask;
+    recordTerminalOutput(terminal.name, rawCommand, output);
+    const ok = exitCode === 0 || exitCode === undefined;
+    return {
+      content: [
+        `Command execution result: ${ok ? 'SUCCESS' : 'FAILURE'}`,
+        `Command: ${rawCommand}`,
+        `Working directory: ${cwd}`,
+        `Exit code: ${exitCode ?? 'unknown'}`,
+        `Output:\n${(output || '(empty)').slice(0, 7000)}`,
+      ].join('\n'),
+      ...(ok ? {} : { isError: true }),
+      status: signal?.aborted ? 'cancelled' : ok ? 'success' : 'failed',
+    };
+  }
+
+  async webSearch(
+    args: {
+      query: string;
+      categories?: string;
+      engines?: string;
+      language?: string;
+      timeRange?: 'day' | 'week' | 'month' | 'year';
+      page?: number;
+      safeSearch?: 0 | 1 | 2;
+      limit?: number;
+    },
+    signal?: AbortSignal
+  ): Promise<ToolResult> {
+    if (typeof args.query !== 'string' || !args.query.trim())
+      throw new Error('websearch requires a non-empty query.');
+    if (!signal) throw new Error('websearch requires an AbortSignal.');
+    const cfg = this.getConfig();
+    if (!cfg.webSearchEnabled) {
       return {
         content: [
-          'Command execution result: FAILURE',
-          `Command: ${command}`,
-          `Working directory: ${cwd}`,
-          `Exit code: ${typeof details.code === 'number' ? details.code : 'unknown'}`,
-          `Standard output:\n${String(details.stdout || '(empty)').slice(0, 7000)}`,
-          `Standard error:\n${String(details.stderr || details.message || '(empty)').slice(0, 2000)}`,
-          `Timed out: ${timedOut ? 'yes' : 'no'}`,
+          'Web search is disabled.',
+          '',
+          'To enable: turn on "Enable web search" in Nemotron Agent Settings (or set nemotronAgent.webSearchEnabled = true). The web search service will start automatically.',
+        ].join('\n'),
+        status: 'failed',
+      };
+    }
+    const limit = args.limit === undefined ? 10 : Math.max(1, Math.min(50, args.limit));
+    const searxngPort = cfg.searxngPort ?? DEFAULT_SEARXNG_PORT;
+
+    try {
+      const response = await this.searxngManager.search(
+        searxngPort,
+        {
+          q: args.query,
+          ...(args.categories ? { categories: args.categories } : {}),
+          ...(args.engines ? { engines: args.engines } : {}),
+          ...(args.language ? { language: args.language } : {}),
+          ...(args.timeRange ? { timeRange: args.timeRange } : {}),
+          ...(args.page !== undefined ? { page: args.page } : {}),
+          ...(args.safeSearch !== undefined ? { safeSearch: args.safeSearch } : {}),
+        },
+        signal
+      );
+
+      const sections: string[] = [];
+
+      if (response.corrections?.length) {
+        sections.push(`Did you mean: ${response.corrections.join(', ')}`);
+      }
+
+      if (response.answers?.length) {
+        const answers = response.answers
+          .slice(0, 3)
+          .map((a) => `- ${a.answer}${a.url ? ` (${a.url})` : ''}${a.engine ? ` [${a.engine}]` : ''}`);
+        sections.push(`Direct answers:\n${answers.join('\n')}`);
+      }
+
+      if (response.infoboxes?.length) {
+        const boxes = response.infoboxes
+          .slice(0, 2)
+          .map((b) => {
+            const body = b.content ? `: ${b.content.slice(0, 300).replace(/\s+/g, ' ').trim()}` : '';
+            return `- ${b.infobox}${body}`;
+          });
+        sections.push(`Infoboxes:\n${boxes.join('\n')}`);
+      }
+
+      const results = response.results;
+      if (results.length > 0) {
+        const lines = results.slice(0, limit).map((r, i) => {
+          const title = r.title || '(no title)';
+          const link = r.url || '';
+          const snippet = r.content.slice(0, 300).replace(/\s+/g, ' ').trim();
+          const engineList = r.engines?.length ? r.engines.join(', ') : r.engine;
+          const engine = engineList ? ` [${engineList}]` : '';
+          const date = r.publishedDate ? ` (${r.publishedDate.slice(0, 10)})` : '';
+          return `${i + 1}. ${title}${date}${engine}\n   ${link}\n   ${snippet}`;
+        });
+        sections.push(lines.join('\n\n'));
+      }
+
+      if (sections.length === 0) {
+        return { content: 'No search results found.', status: 'success' };
+      }
+
+      if (response.suggestions?.length && results.length < 3) {
+        sections.push(`Related suggestions: ${response.suggestions.slice(0, 5).join(', ')}`);
+      }
+
+      const activePort = this.searxngManager.runningPort ?? searxngPort;
+      return {
+        content: `Web search results for "${args.query}" (http://127.0.0.1:${activePort}):\n\n${sections.join('\n\n')}`,
+        status: 'success',
+      };
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      return {
+        content: [
+          `Web search failed: ${message}`,
+          '',
+          `Attempted to start/query the web search service at http://127.0.0.1:${searxngPort}.`,
+          'Run: websearch_health to verify connectivity.',
         ].join('\n'),
         isError: true,
-        status: signal?.aborted ? 'cancelled' : timedOut ? 'timeout' : 'failed',
+        status: 'failed',
       };
     }
   }
+
+  async websearchHealth(
+    _args: Record<string, never>,
+    signal?: AbortSignal
+  ): Promise<ToolResult> {
+    const cfg = this.getConfig();
+    if (!cfg.webSearchEnabled) {
+      return {
+        content: [
+          'Web search is disabled.',
+          'Enable with: nemotronAgent.webSearchEnabled = true',
+          'Web search port: ' + (cfg.searxngPort ?? DEFAULT_SEARXNG_PORT),
+        ].join('\n'),
+        status: 'failed',
+      };
+    }
+    const searxngPort = cfg.searxngPort ?? DEFAULT_SEARXNG_PORT;
+    const searxngUrl = 'http://127.0.0.1:' + searxngPort;
+    const healthy = await this.searxngManager.checkHealth(searxngPort, signal);
+    if (healthy) {
+      return {
+        content: `Web search service is reachable at ${searxngUrl}\nHealth: OK`,
+        status: 'success',
+      };
+    }
+    return {
+      content: `Web search service is not reachable at ${searxngUrl}`,
+      isError: true,
+      status: 'failed',
+    };
+  }
+
+  async fetchPublicUrl(
+    args: { url: string; maxBytes?: number },
+    signal?: AbortSignal
+  ): Promise<ToolResult> {
+    if (typeof args.url !== 'string' || !args.url.trim())
+      throw new Error('fetch_public_url requires a non-empty url.');
+    let targetUrl: URL;
+    try {
+      targetUrl = new URL(args.url);
+    } catch {
+      throw new Error(`Invalid URL: ${args.url}`);
+    }
+    if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
+      throw new Error('Only http: and https: URLs are allowed.');
+    }
+    if (targetUrl.username || targetUrl.password) {
+      throw new Error('URLs with embedded credentials are not allowed.');
+    }
+    if (isPrivateUrl(targetUrl)) {
+      throw new Error('Private or local URLs are not allowed (SSRF protection).');
+    }
+
+    const maxBytes =
+      args.maxBytes !== undefined
+        ? Math.max(1024, Math.min(10_485_760, args.maxBytes))
+        : this.getConfig().fetchMaxBytes ?? DEFAULT_FETCH_MAX_BYTES;
+
+    const decision = await this.requestApproval(
+      {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        kind: 'command',
+        title: 'Fetch public URL',
+        summary: `Fetch ${targetUrl.href}`,
+        command: `GET ${targetUrl.href}`,
+      },
+      signal
+    );
+    if (decision === 'cancel') {
+      return {
+        content: 'User cancelled the URL fetch. Do not retry it.',
+        status: 'cancelled',
+      };
+    }
+    if (signal?.aborted) throw new Error('Request cancelled before URL fetch.');
+
+    try {
+      const result = await this.fetchUrlData(targetUrl.href, maxBytes, signal);
+
+      // Block dangerous file extensions
+      const ext = path.extname(targetUrl.pathname).toLowerCase();
+      if (FETCH_BLOCKED_EXTENSIONS.includes(ext as (typeof FETCH_BLOCKED_EXTENSIONS)[number])) {
+        return {
+          content: `Blocked fetch of ${targetUrl.href}: file extension .${ext.slice(1)} is not allowed for security reasons.`,
+          isError: true,
+          status: 'failed',
+        };
+      }
+
+      // Block dangerous MIME types
+      const contentType = result.contentType?.toLowerCase() ?? '';
+      if (FETCH_BLOCKED_MIME_TYPES.includes(contentType as (typeof FETCH_BLOCKED_MIME_TYPES)[number])) {
+        return {
+          content: `Blocked fetch of ${targetUrl.href}: MIME type ${contentType} is not allowed for security reasons.`,
+          isError: true,
+          status: 'failed',
+        };
+      }
+
+      if (result.isBinary) {
+        const truncated = result.data.length > maxBytes;
+        const notice = truncated ? `\n\n[Binary truncated at ${maxBytes} bytes]` : '';
+        return {
+          content: `Fetched ${targetUrl.href} (binary, base64-encoded):\n\n${result.data.slice(0, maxBytes)}${notice}`,
+          status: 'success',
+        };
+      }
+
+      const truncated = result.data.length > maxBytes;
+      const notice = truncated ? `\n\n[Response truncated at ${maxBytes} bytes]` : '';
+      return {
+        content: `Fetched ${targetUrl.href}:\n\n${result.data.slice(0, maxBytes)}${notice}`,
+        status: 'success',
+      };
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      return { content: `Fetch failed: ${message}`, isError: true, status: 'failed' };
+    }
+  }
+
+  private async fetchUrlData(
+    href: string,
+    maxBytes: number,
+    signal?: AbortSignal
+  ): Promise<{ contentType: string | undefined; isBinary: boolean; data: string }> {
+    return new Promise((resolve, reject) => {
+      const parsed = new URL(href);
+      const mod = parsed.protocol === 'https:' ? https : http;
+      const req = mod.get(
+        href,
+        {
+          headers: {
+            'User-Agent': 'Nemotron-Agent/1.0',
+            Accept: 'application/json, text/html, */*',
+          },
+          signal,
+        },
+        (res) => {
+          if (res.statusCode === undefined || res.statusCode < 200 || res.statusCode >= 400) {
+            res.resume();
+            reject(new Error(`HTTP ${res.statusCode ?? 'unknown'} for ${href}`));
+            return;
+          }
+          const contentType = res.headers['content-type'] as string | undefined;
+          const isBinary = isBinaryContentType(contentType);
+          const chunks: Buffer[] = [];
+          let total = 0;
+          res.on('data', (chunk: Buffer) => {
+            total += chunk.length;
+            if (total > maxBytes) {
+              res.resume();
+              reject(new Error(`Response exceeds ${maxBytes} byte limit.`));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          res.on('end', () => {
+            const buffer = Buffer.concat(chunks);
+            try {
+              if (isBinary) {
+                resolve({
+                  contentType,
+                  isBinary: true,
+                  data: buffer.toString('base64'),
+                });
+              } else {
+                resolve({
+                  contentType,
+                  isBinary: false,
+                  data: buffer.toString('utf-8'),
+                });
+              }
+            } catch (error: unknown) {
+              reject(
+                new Error(
+                  `Failed to decode response: ${
+                    error instanceof Error ? error.message : String(error)
+                  }`
+                )
+              );
+            }
+          });
+          res.on('error', reject);
+        }
+      );
+      req.on('error', reject);
+      req.on('aborted', () => {
+        req.destroy(new Error('Request aborted.'));
+      });
+    });
+  }
 }
 
-interface CommandErrorDetails {
-  code?: string | number;
-  signal?: string | null;
-  killed?: boolean;
-  stdout?: string;
-  stderr?: string;
-  message?: string;
+function isPrivateUrl(parsed: URL): boolean {
+  const hostname = parsed.hostname.toLowerCase();
+  if (hostname === 'localhost' || hostname === 'localhost.localdomain') return true;
+  if (hostname.endsWith('.local')) return true;
+
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(hostname);
+  if (ipv4) {
+    const a = Number(ipv4[1]);
+    const b = Number(ipv4[2]);
+    if (a === 10) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 0) return true;
+    return false;
+  }
+
+  if (hostname === '::1' || hostname === '::ffff:127.0.0.1') return true;
+  if (hostname.startsWith('fe80:')) return true;
+  if (hostname.startsWith('fc') || hostname.startsWith('fd')) return true;
+
+  return false;
 }
 
-function asCommandError(error: unknown): CommandErrorDetails {
-  if (!error || typeof error !== 'object') return { message: String(error) };
-  const value = error as Record<string, unknown>;
-  return {
-    code: typeof value.code === 'string' || typeof value.code === 'number' ? value.code : undefined,
-    signal: typeof value.signal === 'string' ? value.signal : null,
-    killed: value.killed === true,
-    stdout: typeof value.stdout === 'string' ? value.stdout : undefined,
-    stderr: typeof value.stderr === 'string' ? value.stderr : undefined,
-    message: typeof value.message === 'string' ? value.message : undefined,
-  };
+function isBinaryContentType(contentType?: string): boolean {
+  if (!contentType) return false;
+  const lower = contentType.toLowerCase().split(';')[0].trim();
+
+  // Text types are safe to return as text
+  const textTypes = [
+    'text/plain',
+    'text/html',
+    'text/css',
+    'text/csv',
+    'text/markdown',
+    'application/json',
+    'application/xml',
+    'application/xhtml+xml',
+    'application/javascript',
+    'text/javascript',
+  ];
+  if (textTypes.includes(lower)) return false;
+
+  // Explicit binary types
+  const binaryTypes = [
+    'image/',
+    'audio/',
+    'video/',
+    'application/pdf',
+    'application/zip',
+    'application/gzip',
+    'application/x-tar',
+    'application/x-7z-compressed',
+    'application/x-rar-compressed',
+    'application/x-bzip2',
+    'application/x-bzip',
+    'application/x-iso9660-image',
+    'application/vnd.',
+    'application/octet-stream',
+  ];
+  return binaryTypes.some((prefix) => lower.startsWith(prefix));
 }
